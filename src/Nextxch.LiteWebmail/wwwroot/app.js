@@ -139,6 +139,10 @@
       themeSystem: 'System',
       themeLight: 'Hell',
       themeDark: 'Dunkel',
+      pageSizeLbl: 'E-Mails pro Seite',
+      sortNewest: '↓ Neueste',
+      sortOldest: '↑ Älteste',
+      sortOrderTitle: 'Sortierung nach Datum umkehren',
       save: 'Speichern',
       sourceCode: 'Quellcode',
       thirdPartyLicenses: 'Drittanbieter-Lizenzen',
@@ -355,6 +359,10 @@
       themeSystem: 'System',
       themeLight: 'Light',
       themeDark: 'Dark',
+      pageSizeLbl: 'Emails per page',
+      sortNewest: '↓ Newest',
+      sortOldest: '↑ Oldest',
+      sortOrderTitle: 'Toggle date sort order',
       save: 'Save',
       sourceCode: 'Source Code',
       thirdPartyLicenses: 'Third-Party Licenses',
@@ -447,6 +455,14 @@
     }
   };
 
+  const ALLOWED_PAGE_SIZES = [25, 50, 100, 200];
+
+  function normalizePageSize(val) {
+    const n = parseInt(val, 10);
+    return ALLOWED_PAGE_SIZES.includes(n) ? n : 50;
+  }
+
+  const initialPrefs = loadPrefs();
   const state = {
     config: null,
     token: loadTabToken(),
@@ -469,7 +485,8 @@
     folders: [],
     currentFolder: 'INBOX',
     page: 1,
-    pageSize: 50,
+    pageSize: normalizePageSize(initialPrefs.pageSize),
+    sortOrder: initialPrefs.sortOrder === 'asc' ? 'asc' : 'desc',
     totalCount: 0,
     query: '',
     searchScope: 'headers',
@@ -500,7 +517,7 @@
     composeBusy: false,
     composeAutosavePromise: null,
     composePendingAutosave: false,
-    prefs: loadPrefs(),
+    prefs: initialPrefs,
     acctPrefs: {
       displayName: '',
       signature: '',
@@ -1076,11 +1093,13 @@
       return {
         lang: parsed.lang || '',
         theme: parsed.theme || 'system',
+        pageSize: normalizePageSize(parsed.pageSize),
+        sortOrder: parsed.sortOrder === 'asc' ? 'asc' : 'desc',
         displayName: parsed.displayName || '',
         signature: parsed.signature || ''
       };
     } catch {
-      return { lang: '', theme: 'system', displayName: '', signature: '' };
+      return { lang: '', theme: 'system', pageSize: 50, sortOrder: 'desc', displayName: '', signature: '' };
     }
   }
 
@@ -1142,6 +1161,13 @@
     return str;
   }
 
+  function updateSortOrderButton() {
+    const btn = $('btnSortOrder');
+    if (!btn) return;
+    btn.textContent = state.sortOrder === 'asc' ? t('sortOldest') : t('sortNewest');
+    btn.classList.toggle('active', state.sortOrder === 'asc');
+  }
+
   function applyI18n() {
     document.documentElement.lang = currentLang();
     document.querySelectorAll('[data-i18n]').forEach((el) => {
@@ -1153,6 +1179,7 @@
     document.querySelectorAll('[data-i18n-title]').forEach((el) => {
       el.title = t(el.dataset.i18nTitle);
     });
+    updateSortOrderButton();
     renderAccountSwitcher();
     updatePwaInstallUi();
     if (state.activeMessage) {
@@ -2212,7 +2239,8 @@
         folder: state.currentFolder,
         page: String(state.page),
         pageSize: String(state.pageSize),
-        filter: state.filter
+        filter: state.filter,
+        sort: state.sortOrder
       });
       if (state.query) {
         qs.set('q', state.query);
@@ -4236,6 +4264,7 @@
       $('setSignature').value = state.acctPrefs.signature || '';
       $('setLang').value = currentLang();
       $('setTheme').value = state.prefs.theme || 'system';
+      $('setPageSize').value = String(state.pageSize);
       $('setOnlySubscribed').checked = isOnlySubscribedEffective();
       $('setShowRealPaths').checked = !!state.acctPrefs.showRealPaths;
       populateSpecialFolderSelect($('setSentFolder'), state.acctPrefs?.specialFolders?.sent || '');
@@ -4248,6 +4277,15 @@
       $('settingsVersion').textContent = `nextxch-litewebmail v${state.config?.version || '1.0.0'}`;
       $('settingsModal').classList.remove('hidden');
     }
+
+    $('btnSortOrder')?.addEventListener('click', () => {
+      state.sortOrder = state.sortOrder === 'asc' ? 'desc' : 'asc';
+      state.prefs.sortOrder = state.sortOrder;
+      savePrefs();
+      updateSortOrderButton();
+      state.page = 1;
+      loadMessages();
+    });
 
     $('btnSetTabGeneral').addEventListener('click', () => switchSettingsTab('general'));
     $('btnSetTabFolders').addEventListener('click', () => switchSettingsTab('folders'));
@@ -4276,8 +4314,12 @@
       if (state.session?.email) {
         saveAccountPrefs(state.session.email, state.acctPrefs);
       }
+      const prevPageSize = state.pageSize;
+      const nextPageSize = normalizePageSize($('setPageSize').value);
       state.prefs.lang = $('setLang').value;
       state.prefs.theme = $('setTheme').value;
+      state.prefs.pageSize = nextPageSize;
+      state.pageSize = nextPageSize;
       savePrefs();
       applyI18n();
       applyTheme();
@@ -4285,6 +4327,10 @@
       renderMoveDropdowns();
       $('settingsModal').classList.add('hidden');
       showToast(t('settingsSaved'));
+      if (nextPageSize !== prevPageSize && state.session) {
+        state.page = 1;
+        loadMessages();
+      }
     });
 
     $('btnCloseHeaders').addEventListener('click', () => $('headersModal').classList.add('hidden'));

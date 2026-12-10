@@ -239,6 +239,9 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
         }, ct);
     }
 
+    private const int DirectDateSortMaxMessages = 5_000;
+    private const int SortCommandTimeoutMs = 12_000;
+
     public Task<MessageListResponseDto> GetMessagesAsync(
         UserMailSession session,
         string folderName,
@@ -247,20 +250,23 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
         string? query,
         string? filter,
         CancellationToken ct,
-        string? scope = "headers")
+        string? scope = "headers",
+        string? sort = "desc")
     {
         page = Math.Max(1, page);
-        pageSize = Math.Clamp(pageSize, 10, 100);
+        pageSize = Math.Clamp(pageSize, 10, 200);
         string cleanQuery = (query ?? string.Empty).Trim();
         string cleanFilter = (filter ?? "all").Trim().ToLowerInvariant();
         string cleanScope = string.Equals(scope, "full", StringComparison.OrdinalIgnoreCase) ? "full" : "headers";
+        bool ascending = string.Equals((sort ?? "desc").Trim(), "asc", StringComparison.OrdinalIgnoreCase);
+        string cleanSort = ascending ? "asc" : "desc";
 
         // Text search runs on a dedicated cancellable IMAP connection with an extended timeout (120s)
         // so large mailboxes (75,000+ emails on hMailServer) never block session.Gate for normal browsing/reading
         // and abort immediately when the user cancels or switches folders.
         if (!string.IsNullOrEmpty(cleanQuery))
         {
-            return SearchMessagesDedicatedAsync(session, folderName, page, pageSize, cleanQuery, cleanFilter, cleanScope, ct);
+            return SearchMessagesDedicatedAsync(session, folderName, page, pageSize, cleanQuery, cleanFilter, cleanScope, cleanSort, ct);
         }
 
         return ExecuteImapAsync(session, async (client, token) =>
@@ -268,9 +274,6 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
             var folder = await GetFolderSafeAsync(client, folderName, token).ConfigureAwait(false);
             await EnsureFolderOpenAsync(client, folder, FolderAccess.ReadOnly, token).ConfigureAwait(false);
 
-            // Fast path for normal folder browsing (no search / no filter):
-            // Direct contiguous sequence-range FETCH (newest at the end of the folder).
-            // Avoids expensive 75k-row UID SORT and avoids multi-range comma UID FETCH bugs in hMailServer.
             if (cleanFilter == "all")
             {
                 int totalCount = folder.Count;
@@ -279,18 +282,41 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
                     return new MessageListResponseDto(folder.FullName, page, pageSize, 0, cleanQuery, cleanFilter, [], cleanScope);
                 }
 
-                int endIndex = totalCount - 1 - (page - 1) * pageSize;
-                if (endIndex < 0)
+                // Prefer true chronological sorting (IMAP SORT or lightweight cached date index) so folders
+                // whose UIDs/sequence numbers do not match Date order (especially Sent, Drafts, or migrated folders)
+                // always display in accurate chronological order across all pages.
+                var sortedUids = await TryResolveSortedFolderUidsAsync(client, folder, session, ascending, cleanSort, token).ConfigureAwait(false);
+                if (sortedUids is not null && sortedUids.Count > 0)
                 {
-                    return new MessageListResponseDto(folder.FullName, page, pageSize, totalCount, cleanQuery, cleanFilter, [], cleanScope);
+                    return await BuildPagedSearchResponseAsync(folder, page, pageSize, cleanQuery, cleanFilter, cleanScope, sortedUids, ascending, token).ConfigureAwait(false);
                 }
-                int startIndex = Math.Max(0, endIndex - pageSize + 1);
+
+                // Fallback for huge folders on servers without IMAP SORT: contiguous sequence-range FETCH + page date sort
+                int startIndex;
+                int endIndex;
+                if (ascending)
+                {
+                    startIndex = (page - 1) * pageSize;
+                    if (startIndex >= totalCount)
+                    {
+                        return new MessageListResponseDto(folder.FullName, page, pageSize, totalCount, cleanQuery, cleanFilter, [], cleanScope);
+                    }
+                    endIndex = Math.Min(totalCount - 1, startIndex + pageSize - 1);
+                }
+                else
+                {
+                    endIndex = totalCount - 1 - (page - 1) * pageSize;
+                    if (endIndex < 0)
+                    {
+                        return new MessageListResponseDto(folder.FullName, page, pageSize, totalCount, cleanQuery, cleanFilter, [], cleanScope);
+                    }
+                    startIndex = Math.Max(0, endIndex - pageSize + 1);
+                }
 
                 var rangeItems = await FetchIndexRangeSafelyAsync(folder, startIndex, endIndex, token).ConfigureAwait(false);
-                var ordered = rangeItems
-                    .OrderByDescending(x => x.Index)
-                    .Select(s => ToMessageSummary(folder.FullName, s))
-                    .ToList();
+                var ordered = SortSummariesByDate(
+                    rangeItems.Select(s => ToMessageSummary(folder.FullName, s)),
+                    ascending);
 
                 return new MessageListResponseDto(folder.FullName, page, pageSize, totalCount, cleanQuery, cleanFilter, ordered, cleanScope);
             }
@@ -303,10 +329,159 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
                 _ => SearchQuery.All
             };
 
-            var found = await folder.SearchAsync(sq, token).ConfigureAwait(false);
-            var orderedUids = found.Reverse().ToList();
-            return await BuildPagedSearchResponseAsync(folder, page, pageSize, cleanQuery, cleanFilter, cleanScope, orderedUids, token).ConfigureAwait(false);
+            IReadOnlyList<UniqueId> orderedUids = await SearchOrSortFilteredUidsAsync(client, folder, sq, ascending, token).ConfigureAwait(false);
+            return await BuildPagedSearchResponseAsync(folder, page, pageSize, cleanQuery, cleanFilter, cleanScope, orderedUids, ascending, token).ConfigureAwait(false);
         }, ct);
+    }
+
+    private async Task<IReadOnlyList<UniqueId>?> TryResolveSortedFolderUidsAsync(
+        ImapClient client,
+        IMailFolder folder,
+        UserMailSession session,
+        bool ascending,
+        string sortKey,
+        CancellationToken ct)
+    {
+        int totalCount = folder.Count;
+        uint uidNext = folder.UidNext?.Id ?? 0;
+
+        var cached = session.TryGetFolderOrder(folder.FullName, folder.UidValidity, totalCount, uidNext, sortKey);
+        if (cached is not null)
+        {
+            return cached;
+        }
+
+        IReadOnlyList<UniqueId>? resolved = null;
+
+        if (client.Capabilities.Contains(ImapCapability.Sort))
+        {
+            int prevTimeout = client.Timeout;
+            try
+            {
+                client.Timeout = SortCommandTimeoutMs;
+                // On small/medium folders (<= 2,500 msgs, covering Sent/Drafts/Trash/normal folders),
+                // SORT by RFC 5256 DATE gives exact header-date order even for appended/migrated mail.
+                // On very large folders (> 2,500 msgs), SORT by ARRIVAL uses the server's DB timestamp index
+                // without opening tens of thousands of .eml files on disk.
+                var primaryOrder = totalCount <= DirectDateSortMaxMessages
+                    ? (ascending ? OrderBy.Date : OrderBy.ReverseDate)
+                    : (ascending ? OrderBy.Arrival : OrderBy.ReverseArrival);
+                try
+                {
+                    var sorted = await folder.SortAsync(SearchQuery.All, [primaryOrder], ct).ConfigureAwait(false);
+                    if (sorted.Count > 0)
+                    {
+                        resolved = sorted.ToList();
+                    }
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested && totalCount <= DirectDateSortMaxMessages)
+                {
+                    logger.LogDebug(ex, "IMAP SORT ({Order}) failed for {Folder}, trying ARRIVAL sort.", primaryOrder, folder.FullName);
+                    try
+                    {
+                        var fallbackOrder = ascending ? OrderBy.Arrival : OrderBy.ReverseArrival;
+                        var sorted = await folder.SortAsync(SearchQuery.All, [fallbackOrder], ct).ConfigureAwait(false);
+                        if (sorted.Count > 0)
+                        {
+                            resolved = sorted.ToList();
+                        }
+                    }
+                    catch (Exception ex2) when (!ct.IsCancellationRequested)
+                    {
+                        logger.LogDebug(ex2, "IMAP ARRIVAL sort fallback failed for {Folder}.", folder.FullName);
+                    }
+                }
+                catch (Exception ex) when (!ct.IsCancellationRequested)
+                {
+                    logger.LogDebug(ex, "IMAP SORT ({Order}) failed for large folder {Folder}, using sequence range.", primaryOrder, folder.FullName);
+                }
+            }
+            finally
+            {
+                try { client.Timeout = prevTimeout; } catch { }
+            }
+        }
+
+        // Server does not advertise SORT (or SORT failed) on a small/medium folder:
+        // build an accurate in-memory date index from a single contiguous FETCH and cache it.
+        if (resolved is null && totalCount <= DirectDateSortMaxMessages)
+        {
+            try
+            {
+                IList<IMessageSummary> dateItems;
+                try
+                {
+                    dateItems = await folder.FetchAsync(0, totalCount - 1, MessageSummaryItems.UniqueId | MessageSummaryItems.InternalDate | MessageSummaryItems.Envelope, ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    dateItems = await folder.FetchAsync(0, totalCount - 1, MessageSummaryItems.UniqueId | MessageSummaryItems.InternalDate, ct).ConfigureAwait(false);
+                }
+
+                if (dateItems.Count > 0)
+                {
+                    DateTimeOffset now = DateTimeOffset.UtcNow;
+                    resolved = (ascending
+                        ? dateItems.OrderBy(s => ResolveMessageDateUtc(s.Envelope?.Date, s.InternalDate, now)).ThenBy(s => s.UniqueId.Id)
+                        : dateItems.OrderByDescending(s => ResolveMessageDateUtc(s.Envelope?.Date, s.InternalDate, now)).ThenByDescending(s => s.UniqueId.Id))
+                        .Select(s => s.UniqueId)
+                        .ToList();
+                }
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogDebug(ex, "Lightweight date-index FETCH failed for {Folder}, falling back to sequence range.", folder.FullName);
+            }
+        }
+
+        if (resolved is not null && resolved.Count > 0)
+        {
+            session.SetFolderOrder(new CachedFolderOrder(
+                folder.FullName,
+                folder.UidValidity,
+                totalCount,
+                uidNext,
+                sortKey,
+                resolved,
+                DateTimeOffset.UtcNow));
+        }
+
+        return resolved;
+    }
+
+    private async Task<IReadOnlyList<UniqueId>> SearchOrSortFilteredUidsAsync(
+        ImapClient client,
+        IMailFolder folder,
+        SearchQuery sq,
+        bool ascending,
+        CancellationToken ct)
+    {
+        if (client.Capabilities.Contains(ImapCapability.Sort))
+        {
+            int prevTimeout = client.Timeout;
+            try
+            {
+                client.Timeout = SortCommandTimeoutMs;
+                var primary = folder.Count <= DirectDateSortMaxMessages
+                    ? (ascending ? OrderBy.Date : OrderBy.ReverseDate)
+                    : (ascending ? OrderBy.Arrival : OrderBy.ReverseArrival);
+                var sorted = await folder.SortAsync(sq, [primary], ct).ConfigureAwait(false);
+                return sorted.ToList();
+            }
+            catch (Exception ex) when (!ct.IsCancellationRequested)
+            {
+                logger.LogDebug(ex, "Filtered IMAP SORT failed for {Folder}, falling back to SEARCH.", folder.FullName);
+            }
+            finally
+            {
+                try { client.Timeout = prevTimeout; } catch { }
+            }
+        }
+
+        var found = await folder.SearchAsync(sq, ct).ConfigureAwait(false);
+        return ascending
+            ? found.OrderBy(u => u.Id).ToList()
+            : found.OrderByDescending(u => u.Id).ToList();
     }
 
     private async Task<MessageListResponseDto> SearchMessagesDedicatedAsync(
@@ -317,8 +492,10 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
         string cleanQuery,
         string cleanFilter,
         string cleanScope,
+        string cleanSort,
         CancellationToken ct)
     {
+        bool ascending = cleanSort == "asc";
         if (session.IsDisposed || string.IsNullOrEmpty(session.Password))
         {
             throw new AuthenticationException("Session expired.");
@@ -355,6 +532,7 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
                 string.Equals(cached.Query, cleanQuery, StringComparison.Ordinal) &&
                 string.Equals(cached.Filter, cleanFilter, StringComparison.Ordinal) &&
                 string.Equals(cached.Scope, cleanScope, StringComparison.Ordinal) &&
+                string.Equals(cached.SortOrder, cleanSort, StringComparison.Ordinal) &&
                 cached.FolderCount == folder.Count &&
                 DateTimeOffset.UtcNow - cached.CachedUtc < TimeSpan.FromSeconds(60))
             {
@@ -365,12 +543,14 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
                 var terms = ParseSearchTerms(cleanQuery);
                 bool includeBody = cleanScope == "full";
                 var found = await ExecuteTextSearchSafelyAsync(folder, cleanFilter, terms, includeBody, ct).ConfigureAwait(false);
-                orderedUids = found.OrderByDescending(u => u.Id).ToList();
+                orderedUids = ascending
+                    ? found.OrderBy(u => u.Id).ToList()
+                    : found.OrderByDescending(u => u.Id).ToList();
                 session.LastSearch = new CachedSearchResult(
-                    folder.FullName, cleanQuery, cleanFilter, cleanScope, folder.Count, orderedUids, DateTimeOffset.UtcNow);
+                    folder.FullName, cleanQuery, cleanFilter, cleanScope, cleanSort, folder.Count, orderedUids, DateTimeOffset.UtcNow);
             }
 
-            return await BuildPagedSearchResponseAsync(folder, page, pageSize, cleanQuery, cleanFilter, cleanScope, orderedUids, ct).ConfigureAwait(false);
+            return await BuildPagedSearchResponseAsync(folder, page, pageSize, cleanQuery, cleanFilter, cleanScope, orderedUids, ascending, ct).ConfigureAwait(false);
         }
         catch (Exception) when (ct.IsCancellationRequested)
         {
@@ -397,6 +577,7 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
         string cleanFilter,
         string cleanScope,
         IReadOnlyList<UniqueId> orderedUids,
+        bool ascending,
         CancellationToken ct)
     {
         int total = orderedUids.Count;
@@ -407,20 +588,9 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
         }
 
         var items = await FetchUidsSafelyAsync(folder, pageUids, ct).ConfigureAwait(false);
-        var byUid = new Dictionary<uint, IMessageSummary>(items.Count);
-        foreach (var item in items)
-        {
-            byUid[item.UniqueId.Id] = item;
-        }
-
-        var list = new List<MessageSummaryDto>(pageUids.Count);
-        foreach (var uid in pageUids)
-        {
-            if (byUid.TryGetValue(uid.Id, out var s))
-            {
-                list.Add(ToMessageSummary(folder.FullName, s));
-            }
-        }
+        var list = SortSummariesByDate(
+            items.Select(s => ToMessageSummary(folder.FullName, s)),
+            ascending);
 
         return new MessageListResponseDto(folder.FullName, page, pageSize, total, cleanQuery, cleanFilter, list, cleanScope);
     }
@@ -678,44 +848,48 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
         IList<UniqueId> pageUids,
         CancellationToken ct)
     {
-        IList<IMessageSummary> items;
-        try
-        {
-            items = await folder.FetchAsync(pageUids, FullSummaryItems, ct).ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "UID FETCH with BodyStructure failed for {Folder}, retrying safely.", folder.FullName);
-            items = [];
-        }
+        // Always sort UIDs strictly ascending and fetch in bounded chunks (<= 50) so MailKit emits
+        // compact ranges and legacy servers (such as hMailServer) never truncate long comma-separated UID sets.
+        var ascendingUids = pageUids.OrderBy(u => u.Id).Distinct().ToList();
+        var byUid = new Dictionary<uint, IMessageSummary>(ascendingUids.Count);
 
-        if (items.Count >= pageUids.Count)
+        foreach (var chunk in ascendingUids.Chunk(50))
         {
-            return items.ToList();
-        }
-
-        // Retry without BodyStructure first
-        try
-        {
-            var safeItems = await folder.FetchAsync(pageUids, SafeSummaryItems, ct).ConfigureAwait(false);
-            if (safeItems.Count > items.Count)
+            IList<IMessageSummary> chunkItems;
+            try
             {
-                items = safeItems;
+                chunkItems = await folder.FetchAsync(chunk, FullSummaryItems, ct).ConfigureAwait(false);
             }
-        }
-        catch { }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "UID FETCH with BodyStructure failed for {Folder}, retrying safely.", folder.FullName);
+                chunkItems = [];
+            }
 
-        if (items.Count >= pageUids.Count)
+            if (chunkItems.Count < chunk.Length)
+            {
+                try
+                {
+                    var safeItems = await folder.FetchAsync(chunk, SafeSummaryItems, ct).ConfigureAwait(false);
+                    if (safeItems.Count > chunkItems.Count)
+                    {
+                        chunkItems = safeItems;
+                    }
+                }
+                catch { }
+            }
+
+            foreach (var it in chunkItems) byUid[it.UniqueId.Id] = it;
+        }
+
+        if (byUid.Count >= ascendingUids.Count)
         {
-            return items.ToList();
+            return byUid.Values.ToList();
         }
 
         // Some IMAP servers (notably hMailServer) truncate multi-range comma-separated UID FETCH sets:
         // fetch remaining missing UIDs in contiguous UniqueIdRange batches (single range, no commas).
-        var byUid = new Dictionary<uint, IMessageSummary>(pageUids.Count);
-        foreach (var it in items) byUid[it.UniqueId.Id] = it;
-
-        var missing = pageUids.Where(u => !byUid.ContainsKey(u.Id)).OrderBy(u => u.Id).ToList();
+        var missing = ascendingUids.Where(u => !byUid.ContainsKey(u.Id)).ToList();
         int i = 0;
         while (i < missing.Count)
         {
@@ -752,12 +926,38 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
         return byUid.Values.ToList();
     }
 
+    internal static DateTimeOffset ResolveMessageDateUtc(
+        DateTimeOffset? envelopeDate,
+        DateTimeOffset? internalDate,
+        DateTimeOffset? utcNow = null)
+    {
+        DateTimeOffset now = utcNow ?? DateTimeOffset.UtcNow;
+        DateTimeOffset maxPlausible = now.AddDays(2);
+        static bool IsPlausible(DateTimeOffset? d, DateTimeOffset max)
+            => d.HasValue && d.Value.Year >= 1980 && d.Value <= max;
+
+        if (IsPlausible(envelopeDate, maxPlausible)) return envelopeDate!.Value.ToUniversalTime();
+        if (IsPlausible(internalDate, maxPlausible)) return internalDate!.Value.ToUniversalTime();
+        if (internalDate.HasValue) return internalDate.Value.ToUniversalTime();
+        if (envelopeDate.HasValue) return envelopeDate.Value.ToUniversalTime();
+        return DateTimeOffset.UnixEpoch;
+    }
+
+    internal static List<MessageSummaryDto> SortSummariesByDate(
+        IEnumerable<MessageSummaryDto> items,
+        bool ascending)
+    {
+        return ascending
+            ? items.OrderBy(m => m.DateUtc).ThenBy(m => m.Uid).ToList()
+            : items.OrderByDescending(m => m.DateUtc).ThenByDescending(m => m.Uid).ToList();
+    }
+
     private static MessageSummaryDto ToMessageSummary(string folderFullName, IMessageSummary s)
     {
         var from = s.Envelope?.From?.Mailboxes.FirstOrDefault();
         var toNames = s.Envelope?.To?.Mailboxes.Select(m => string.IsNullOrWhiteSpace(m.Name) ? m.Address : m.Name).Take(3) ?? [];
         var flags = s.Flags ?? MessageFlags.None;
-        DateTimeOffset date = s.Envelope?.Date ?? s.InternalDate ?? DateTimeOffset.UtcNow;
+        DateTimeOffset date = ResolveMessageDateUtc(s.Envelope?.Date, s.InternalDate);
 
         return new MessageSummaryDto(
             Uid: s.UniqueId.Id,
@@ -766,7 +966,7 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
             FromName: from?.Name ?? string.Empty,
             FromAddress: from?.Address ?? string.Empty,
             ToSummary: string.Join(", ", toNames),
-            DateUtc: date.ToUniversalTime(),
+            DateUtc: date,
             SizeBytes: s.Size ?? 0,
             IsSeen: flags.HasFlag(MessageFlags.Seen),
             IsFlagged: flags.HasFlag(MessageFlags.Flagged),
@@ -981,6 +1181,8 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
     public Task MoveMessagesAsync(UserMailSession session, MoveMessagesDto req, CancellationToken ct)
     {
         session.LastSearch = null;
+        session.InvalidateFolderOrder(req.Folder);
+        session.InvalidateFolderOrder(req.TargetFolder);
         return ExecuteImapAsync(session, async (client, token) =>
         {
             var sortedUids = NormalizeSortedUids(req.Uids);
@@ -998,6 +1200,7 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
     public Task DeleteMessagesAsync(UserMailSession session, BulkDeleteDto req, CancellationToken ct)
     {
         session.LastSearch = null;
+        session.InvalidateFolderOrder();
         return ExecuteImapAsync(session, async (client, token) =>
         {
             var sortedUids = NormalizeSortedUids(req.Uids);
@@ -1131,6 +1334,7 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
     public Task EmptyFolderAsync(UserMailSession session, string fullName, CancellationToken ct)
     {
         session.LastSearch = null;
+        session.InvalidateFolderOrder(fullName);
         return ExecuteImapAsync(session, async (client, token) =>
         {
             var folder = await GetFolderSafeAsync(client, fullName, token).ConfigureAwait(false);
@@ -1357,6 +1561,7 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
                 return (newUid, drafts.FullName);
             }, ct).ConfigureAwait(false);
 
+            session.InvalidateFolderOrder(savedFolder);
             return new SendResultDto(true, SavedAsDraft: true, SavedUid: savedUid, SavedFolder: savedFolder);
         }
 
@@ -1430,6 +1635,7 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
             warning = "Message sent, but saving a copy to the Sent folder failed.";
         }
 
+        session.InvalidateFolderOrder();
         return new SendResultDto(true, SavedAsDraft: false, SavedUid: null, Warning: warning);
     }
 

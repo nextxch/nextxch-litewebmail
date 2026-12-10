@@ -1,11 +1,11 @@
 'use strict';
 
-const CACHE_NAME = 'nx-litewebmail-shell-v1.21.2';
+const CACHE_NAME = 'nx-litewebmail-shell-v1.21.3';
 const SHELL_ASSETS = [
   '/',
-  '/app.css?v=1.21.2',
-  '/app.js?v=1.21.2',
-  '/vendor/signalr.min.js?v=1.21.2',
+  '/app.css?v=1.21.3',
+  '/app.js?v=1.21.3',
+  '/vendor/signalr.min.js?v=1.21.3',
   '/favicon.svg',
   '/icons/icon-192.png',
   '/icons/apple-touch-icon.png'

@@ -450,6 +450,7 @@ app.MapGet("/api/messages", async (
     string? q,
     string? filter,
     string? scope,
+    string? sort,
     HttpContext http,
     MailSessionStore sessions,
     ImapMailService mail,
@@ -459,7 +460,7 @@ app.MapGet("/api/messages", async (
     if (session is null) return Results.Unauthorized();
     try
     {
-        return Results.Ok(await mail.GetMessagesAsync(session, folder ?? "INBOX", page ?? 1, pageSize ?? 50, q, filter, ct, scope));
+        return Results.Ok(await mail.GetMessagesAsync(session, folder ?? "INBOX", page ?? 1, pageSize ?? 50, q, filter, ct, scope, sort));
     }
     catch (Exception ex) { return MapMailException(ex, app.Logger); }
 });

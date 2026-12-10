@@ -358,12 +358,14 @@ body.is-resizing iframe { pointer-events: none !important; }
 .list-title-row { display: flex; align-items: center; gap: 8px; }
 .list-title-row h2 { margin: 0; font-size: 14.5px; flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .count-pill { font-size: 11px; color: var(--muted); background: var(--surface-2); padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); }
-.filter-bar { display: flex; gap: 6px; }
+.filter-bar { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .filter-chip {
   padding: 3px 9px; border-radius: 999px; border: 1px solid var(--border);
   background: var(--surface); color: var(--muted); font-size: 11.5px; font-weight: 600; cursor: pointer;
 }
 .filter-chip.active { background: var(--primary-soft); color: var(--primary); border-color: var(--primary); }
+.sort-chip { margin-left: auto; white-space: nowrap; }
+.sort-chip:hover { color: var(--text); border-color: var(--primary); }
 .bulk-bar {
   display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px;
   padding: 6px 8px; border-radius: 10px;

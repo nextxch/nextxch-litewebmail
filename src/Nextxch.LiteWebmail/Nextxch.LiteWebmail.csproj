@@ -5,7 +5,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <RootNamespace>Nextxch.LiteWebmail</RootNamespace>
     <AssemblyName>Nextxch.LiteWebmail</AssemblyName>
-    <Version>1.0.0</Version>
+    <Version>1.0.1</Version>
     <Authors>iqmeta GmbH</Authors>
     <Product>nextxch-litewebmail</Product>
     <Description>Lightweight, zero-database, open-source IMAP/SMTP webmail built with .NET 11 Minimal API and MailKit.</Description>

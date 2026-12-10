@@ -13,7 +13,7 @@
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
   <link rel="manifest" href="/manifest.webmanifest" />
-  <link rel="stylesheet" href="/app.css?v=1.21.2" />
+  <link rel="stylesheet" href="/app.css?v=1.21.3" />
 </head>
 <body>
   <!-- LOGIN VIEW -->
@@ -235,6 +235,7 @@
             <button type="button" class="filter-chip active" data-filter="all" data-i18n="filterAll">Alle</button>
             <button type="button" class="filter-chip" data-filter="unread" data-i18n="filterUnread">Ungelesen</button>
             <button type="button" class="filter-chip" data-filter="flagged" data-i18n="filterFlagged">Markiert</button>
+            <button id="btnSortOrder" type="button" class="filter-chip sort-chip" data-i18n-title="sortOrderTitle" title="Sortierung umkehren (Datum)">&darr; Neueste</button>
           </div>
 
           <div id="searchStatusBar" class="search-status-bar hidden">
@@ -491,7 +492,7 @@
             <label for="setSignature" data-i18n="signature">Signatur</label>
             <textarea id="setSignature" rows="4" placeholder="Mit freundlichen Grüßen"></textarea>
           </div>
-          <div class="grid-2">
+          <div class="grid-3">
             <div class="field">
               <label for="setLang" data-i18n="language">Sprache</label>
               <select id="setLang">
@@ -505,6 +506,15 @@
                 <option value="system" data-i18n="themeSystem">System</option>
                 <option value="light" data-i18n="themeLight">Hell</option>
                 <option value="dark" data-i18n="themeDark">Dunkel</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="setPageSize" data-i18n="pageSizeLbl">E-Mails pro Seite</label>
+              <select id="setPageSize">
+                <option value="25">25</option>
+                <option value="50">50</option>
+                <option value="100">100</option>
+                <option value="200">200</option>
               </select>
             </div>
           </div>
@@ -776,7 +786,7 @@
 
   <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
 
-  <script src="/vendor/signalr.min.js?v=1.21.2" defer></script>
-  <script src="/app.js?v=1.21.2" defer></script>
+  <script src="/vendor/signalr.min.js?v=1.21.3" defer></script>
+  <script src="/app.js?v=1.21.3" defer></script>
 </body>
 </html>

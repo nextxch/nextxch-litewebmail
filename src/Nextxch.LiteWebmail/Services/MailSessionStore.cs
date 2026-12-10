@@ -12,7 +12,17 @@ public sealed record CachedSearchResult(
     string Query,
     string Filter,
     string Scope,
+    string SortOrder,
     int FolderCount,
+    IReadOnlyList<UniqueId> OrderedUids,
+    DateTimeOffset CachedUtc);
+
+public sealed record CachedFolderOrder(
+    string Folder,
+    uint UidValidity,
+    int FolderCount,
+    uint UidNext,
+    string SortOrder,
     IReadOnlyList<UniqueId> OrderedUids,
     DateTimeOffset CachedUtc);
 
@@ -42,6 +52,52 @@ public sealed class UserMailSession : IDisposable
     {
         get => _subscriptions;
         set => _subscriptions = value;
+    }
+
+    private readonly ConcurrentDictionary<string, CachedFolderOrder> _folderOrderCache = new(StringComparer.OrdinalIgnoreCase);
+
+    public IReadOnlyList<UniqueId>? TryGetFolderOrder(
+        string folder,
+        uint uidValidity,
+        int folderCount,
+        uint uidNext,
+        string sortOrder,
+        TimeSpan? maxAge = null)
+    {
+        string key = $"{folder}|{sortOrder}";
+        if (_folderOrderCache.TryGetValue(key, out var cached) &&
+            cached.UidValidity == uidValidity &&
+            cached.FolderCount == folderCount &&
+            cached.UidNext == uidNext &&
+            DateTimeOffset.UtcNow - cached.CachedUtc < (maxAge ?? TimeSpan.FromSeconds(120)))
+        {
+            return cached.OrderedUids;
+        }
+        return null;
+    }
+
+    public void SetFolderOrder(CachedFolderOrder entry)
+    {
+        if (_folderOrderCache.Count >= 16)
+        {
+            var oldest = _folderOrderCache.OrderBy(kv => kv.Value.CachedUtc).FirstOrDefault();
+            if (!string.IsNullOrEmpty(oldest.Key))
+            {
+                _folderOrderCache.TryRemove(oldest.Key, out _);
+            }
+        }
+        _folderOrderCache[$"{entry.Folder}|{entry.SortOrder}"] = entry;
+    }
+
+    public void InvalidateFolderOrder(string? folder = null)
+    {
+        if (string.IsNullOrWhiteSpace(folder))
+        {
+            _folderOrderCache.Clear();
+            return;
+        }
+        _folderOrderCache.TryRemove($"{folder}|desc", out _);
+        _folderOrderCache.TryRemove($"{folder}|asc", out _);
     }
 
     private int _disposed;
