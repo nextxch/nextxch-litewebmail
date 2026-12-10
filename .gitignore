@@ -1,0 +1,12 @@
+bin/
+obj/
+artifacts/
+.vs/
+.vscode/
+*.user
+*.suo
+appsettings.Local.json
+appsettings.Production.json
+logs/
+data/
+TestResults/

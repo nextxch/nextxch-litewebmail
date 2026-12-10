@@ -1,0 +1,4 @@
+<Solution>
+  <Project Path="src/Nextxch.LiteWebmail/Nextxch.LiteWebmail.csproj" />
+  <Project Path="tests/Nextxch.LiteWebmail.Tests/Nextxch.LiteWebmail.Tests.csproj" />
+</Solution>

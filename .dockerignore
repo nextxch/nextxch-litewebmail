@@ -1,0 +1,10 @@
+.git
+.gitignore
+**/bin
+**/obj
+artifacts
+tests
+logs
+data
+appsettings.Local.json
+appsettings.Production.json

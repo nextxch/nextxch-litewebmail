@@ -1,0 +1,28 @@
+services:
+  nextxch-litewebmail:
+    image: ghcr.io/nextxch/nextxch-litewebmail:latest
+    build: .
+    container_name: nextxch-litewebmail
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    environment:
+      # Default IMAP / SMTP target (works with hMailServer, Dovecot, Postfix, Stalwart, Exchange IMAP, etc.)
+      LiteWebmail__ImapHost: "mail.example.com"
+      LiteWebmail__ImapPort: "993"
+      LiteWebmail__ImapSecurity: "Ssl"          # Ssl | StartTls | Auto | None
+      LiteWebmail__SmtpHost: "mail.example.com"
+      LiteWebmail__SmtpPort: "587"
+      LiteWebmail__SmtpSecurity: "StartTls"     # StartTls | Ssl | Auto | None
+      # Optional: expected TLS certificate hostname if connecting via LAN IP (e.g. 10.0.0.10 -> mail.example.com)
+      LiteWebmail__TlsServerName: ""
+      LiteWebmail__AllowUntrustedTlsCert: "false"
+      # Optional: restrict login to specific email domains (empty = any domain allowed on configured server)
+      # LiteWebmail__AllowedDomains__0: "example.com"
+      # Optional: allow users to enter a custom IMAP/SMTP server at login (off by default to prevent SSRF)
+      LiteWebmail__EnableCustomServerInput: "false"
+      LiteWebmail__BrandTitle: "nextxch-litewebmail"
+      LiteWebmail__MaxAttachmentMb: "25"
+      LiteWebmail__SessionIdleMinutes: "480"
+      # Set to true behind an HTTPS reverse proxy (nginx, Caddy, Traefik, IIS)
+      LiteWebmail__RequireHttpsCookies: "true"

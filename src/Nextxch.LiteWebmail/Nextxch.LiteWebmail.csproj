@@ -1,0 +1,33 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net11.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <RootNamespace>Nextxch.LiteWebmail</RootNamespace>
+    <AssemblyName>Nextxch.LiteWebmail</AssemblyName>
+    <Version>1.0.0</Version>
+    <Authors>iqmeta GmbH</Authors>
+    <Product>nextxch-litewebmail</Product>
+    <Description>Lightweight, zero-database, open-source IMAP/SMTP webmail built with .NET 11 Minimal API and MailKit.</Description>
+    <PackageProjectUrl>https://nextxch.com/litewebmail/</PackageProjectUrl>
+    <RepositoryUrl>https://github.com/nextxch/nextxch-litewebmail</RepositoryUrl>
+    <RepositoryType>git</RepositoryType>
+    <PackageLicenseExpression>AGPL-3.0-only</PackageLicenseExpression>
+    <ServerGarbageCollection>false</ServerGarbageCollection>
+    <RetainVMGarbageCollection>false</RetainVMGarbageCollection>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Nextxch.LiteWebmail.Tests" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Content Include="..\..\LICENSE" Link="LICENSE" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+    <Content Include="..\..\THIRD_PARTY_NOTICES.md" Link="THIRD_PARTY_NOTICES.md" CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="HtmlSanitizer" Version="11.0.88" />
+    <PackageReference Include="MailKit" Version="5.1.0" />
+  </ItemGroup>
+</Project>

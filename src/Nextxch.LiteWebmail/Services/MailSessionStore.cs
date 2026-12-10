@@ -1,0 +1,317 @@
+using System.Collections.Concurrent;
+using System.Security.Cryptography;
+using MailKit;
+using MailKit.Net.Imap;
+using Microsoft.Extensions.Options;
+using Nextxch.LiteWebmail.Options;
+
+namespace Nextxch.LiteWebmail.Services;
+
+public sealed record CachedSearchResult(
+    string Folder,
+    string Query,
+    string Filter,
+    string Scope,
+    int FolderCount,
+    IReadOnlyList<UniqueId> OrderedUids,
+    DateTimeOffset CachedUtc);
+
+public sealed record CachedSubscriptions(
+    HashSet<string> SubscribedPaths,
+    DateTimeOffset CachedUtc);
+
+public sealed class UserMailSession : IDisposable
+{
+    public string Token { get; }
+    public string Email { get; }
+    public string Password { get; private set; }
+    public MailServerTarget Server { get; }
+    public string AccountGroupKey { get; }
+    public DateTimeOffset CreatedUtc { get; }
+    public DateTimeOffset LastAccessUtc { get; private set; }
+    public SemaphoreSlim Gate { get; } = new(1, 1);
+    public ImapClient? Client { get; set; }
+    private volatile CachedSearchResult? _lastSearch;
+    public CachedSearchResult? LastSearch
+    {
+        get => _lastSearch;
+        set => _lastSearch = value;
+    }
+    private volatile CachedSubscriptions? _subscriptions;
+    public CachedSubscriptions? Subscriptions
+    {
+        get => _subscriptions;
+        set => _subscriptions = value;
+    }
+
+    private int _disposed;
+    public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+
+    public UserMailSession(string token, string email, string password, MailServerTarget server)
+    {
+        Token = token;
+        Email = email;
+        Password = password;
+        Server = server;
+        AccountGroupKey = $"acct:{email.Trim().ToLowerInvariant()}@{server.ImapHost.Trim().ToLowerInvariant()}:{server.ImapPort}";
+        CreatedUtc = DateTimeOffset.UtcNow;
+        LastAccessUtc = CreatedUtc;
+    }
+
+    public void Touch() => LastAccessUtc = DateTimeOffset.UtcNow;
+
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+
+        Password = string.Empty;
+        try
+        {
+            if (Client is not null)
+            {
+                if (Client.IsConnected)
+                {
+                    try { Client.Disconnect(true); } catch { }
+                }
+                Client.Dispose();
+                Client = null;
+            }
+        }
+        catch { }
+
+        Gate.Dispose();
+    }
+}
+
+/// <summary>
+/// Strictly in-memory per-tab session store + sliding idle expiration + login brute-force protection.
+/// Each browser tab holds its own opaque Bearer token in sessionStorage, enabling simultaneous
+/// logins to multiple different mail accounts across tabs without cookie collisions.
+/// </summary>
+public sealed class MailSessionStore : IDisposable
+{
+    private readonly ConcurrentDictionary<string, UserMailSession> _sessions = new(StringComparer.Ordinal);
+    private readonly ConcurrentDictionary<string, FailedAttemptWindow> _loginFailures = new(StringComparer.OrdinalIgnoreCase);
+    private readonly ConcurrentDictionary<string, RealtimeTicket> _realtimeTickets = new(StringComparer.Ordinal);
+    private readonly IOptionsMonitor<WebmailOptions> _options;
+
+    private const int MaxActiveSessions = 2000;
+    private const int MaxTrackedLoginFailureKeys = 10_000;
+    private static readonly TimeSpan RealtimeTicketLifetime = TimeSpan.FromSeconds(30);
+
+    public event Action<string>? SessionRemoved;
+
+    private sealed class FailedAttemptWindow
+    {
+        public int Count;
+        public DateTimeOffset WindowStartUtc;
+    }
+
+    private sealed record RealtimeTicket(string SessionToken, DateTimeOffset ExpiresUtc);
+
+    public MailSessionStore(IOptionsMonitor<WebmailOptions> options)
+    {
+        _options = options;
+    }
+
+    public bool IsLoginRateLimited(string clientIp, string email)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        return IsWindowExceeded($"ip:{clientIp}", maxAttempts: 25, now) ||
+               IsWindowExceeded($"acc:{clientIp}:{email.ToLowerInvariant()}", maxAttempts: 10, now);
+    }
+
+    public void RecordLoginFailure(string clientIp, string email)
+    {
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        IncrementWindow($"ip:{clientIp}", now);
+        IncrementWindow($"acc:{clientIp}:{email.ToLowerInvariant()}", now);
+    }
+
+    public void ClearLoginFailures(string clientIp, string email)
+    {
+        _loginFailures.TryRemove($"acc:{clientIp}:{email.ToLowerInvariant()}", out _);
+    }
+
+    public UserMailSession Create(string email, string password, MailServerTarget server, ImapClient connectedClient)
+    {
+        if (_sessions.Count >= MaxActiveSessions)
+        {
+            EvictExpired();
+            if (_sessions.Count >= MaxActiveSessions)
+            {
+                // Evict oldest idle session to prevent unbounded RAM growth
+                var oldest = _sessions.Values.OrderBy(s => s.LastAccessUtc).FirstOrDefault();
+                if (oldest is not null) Remove(oldest.Token);
+            }
+        }
+
+        byte[] bytes = RandomNumberGenerator.GetBytes(32);
+        string token = Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var session = new UserMailSession(token, email, password, server)
+        {
+            Client = connectedClient
+        };
+        _sessions[token] = session;
+        return session;
+    }
+
+    /// <summary>
+    /// Issues a short-lived (30s) single-use ticket exclusively for SignalR /hubs/mail authentication
+    /// so full Bearer session tokens never appear in WebSocket URLs or web server access logs.
+    /// </summary>
+    public string CreateRealtimeTicket(UserMailSession session)
+    {
+        byte[] bytes = RandomNumberGenerator.GetBytes(24);
+        string ticket = "rt_" + Convert.ToBase64String(bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        _realtimeTickets[ticket] = new RealtimeTicket(session.Token, DateTimeOffset.UtcNow.Add(RealtimeTicketLifetime));
+        return ticket;
+    }
+
+    public UserMailSession? ValidateRealtimeTicket(string? ticket, bool consume)
+    {
+        if (string.IsNullOrWhiteSpace(ticket) || !ticket.StartsWith("rt_", StringComparison.Ordinal))
+        {
+            return null;
+        }
+
+        RealtimeTicket? entry;
+        if (consume)
+        {
+            if (!_realtimeTickets.TryRemove(ticket, out entry)) return null;
+        }
+        else
+        {
+            if (!_realtimeTickets.TryGetValue(ticket, out entry)) return null;
+        }
+
+        if (entry is null || entry.ExpiresUtc < DateTimeOffset.UtcNow)
+        {
+            _realtimeTickets.TryRemove(ticket, out _);
+            return null;
+        }
+
+        return TryGet(entry.SessionToken);
+    }
+
+    public UserMailSession? TryGet(string? token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return null;
+        if (!_sessions.TryGetValue(token, out var session)) return null;
+
+        int idleMinutes = Math.Clamp(_options.CurrentValue.SessionIdleMinutes, 5, 1440);
+        if (DateTimeOffset.UtcNow - session.LastAccessUtc > TimeSpan.FromMinutes(idleMinutes))
+        {
+            Remove(token);
+            return null;
+        }
+
+        session.Touch();
+        return session;
+    }
+
+    public void Remove(string? token)
+    {
+        if (string.IsNullOrWhiteSpace(token)) return;
+        if (_sessions.TryRemove(token, out var session))
+        {
+            try { SessionRemoved?.Invoke(token); } catch { }
+            session.Dispose();
+        }
+    }
+
+    public int EvictExpired()
+    {
+        int removed = 0;
+        DateTimeOffset now = DateTimeOffset.UtcNow;
+        int idleMinutes = Math.Clamp(_options.CurrentValue.SessionIdleMinutes, 5, 1440);
+        TimeSpan idleLimit = TimeSpan.FromMinutes(idleMinutes);
+
+        foreach (var kv in _sessions)
+        {
+            if (now - kv.Value.LastAccessUtc > idleLimit)
+            {
+                if (_sessions.TryRemove(kv.Key, out var expired))
+                {
+                    try { SessionRemoved?.Invoke(kv.Key); } catch { }
+                    expired.Dispose();
+                    removed++;
+                }
+            }
+        }
+
+        foreach (var kv in _loginFailures)
+        {
+            if (now - kv.Value.WindowStartUtc > TimeSpan.FromMinutes(10))
+            {
+                _loginFailures.TryRemove(kv.Key, out _);
+            }
+        }
+
+        foreach (var kv in _realtimeTickets)
+        {
+            if (kv.Value.ExpiresUtc < now)
+            {
+                _realtimeTickets.TryRemove(kv.Key, out _);
+            }
+        }
+
+        return removed;
+    }
+
+    private bool IsWindowExceeded(string key, int maxAttempts, DateTimeOffset now)
+    {
+        if (!_loginFailures.TryGetValue(key, out var win)) return false;
+        lock (win)
+        {
+            if (now - win.WindowStartUtc > TimeSpan.FromMinutes(5)) return false;
+            return win.Count >= maxAttempts;
+        }
+    }
+
+    private void IncrementWindow(string key, DateTimeOffset now)
+    {
+        if (_loginFailures.Count >= MaxTrackedLoginFailureKeys && !_loginFailures.ContainsKey(key))
+        {
+            EvictExpired();
+            if (_loginFailures.Count >= MaxTrackedLoginFailureKeys) return;
+        }
+        var win = _loginFailures.GetOrAdd(key, _ => new FailedAttemptWindow { WindowStartUtc = now, Count = 0 });
+        lock (win)
+        {
+            if (now - win.WindowStartUtc > TimeSpan.FromMinutes(5))
+            {
+                win.WindowStartUtc = now;
+                win.Count = 1;
+            }
+            else
+            {
+                win.Count++;
+            }
+        }
+    }
+
+    public void Dispose()
+    {
+        foreach (var kv in _sessions)
+        {
+            if (_sessions.TryRemove(kv.Key, out var s))
+            {
+                try { SessionRemoved?.Invoke(kv.Key); } catch { }
+                s.Dispose();
+            }
+        }
+    }
+}
+
+public sealed class SessionCleanupBackgroundService(MailSessionStore store) : BackgroundService
+{
+    protected override async Task ExecuteAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(TimeSpan.FromMinutes(2));
+        while (await timer.WaitForNextTickAsync(stoppingToken).ConfigureAwait(false))
+        {
+            store.EvictExpired();
+        }
+    }
+}

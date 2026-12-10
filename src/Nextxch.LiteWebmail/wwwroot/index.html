@@ -1,0 +1,782 @@
+<!doctype html>
+<html lang="de">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <meta name="referrer" content="no-referrer" />
+  <meta id="metaThemeColor" name="theme-color" content="#ffffff" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="LiteWebmail" />
+  <title>nextxch-litewebmail</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/icons/apple-touch-icon.png" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="stylesheet" href="/app.css?v=1.21.2" />
+</head>
+<body>
+  <!-- LOGIN VIEW -->
+  <main id="loginView" class="login-shell">
+    <div class="login-card">
+      <div id="addAccountBanner" class="add-account-banner hidden">
+        <span data-i18n="addAccountHint">Weiteres E-Mail-Konto hinzufügen</span>
+        <button id="btnCancelAddAccount" type="button" class="btn btn-ghost btn-xs" data-i18n="backToInbox">Zurück</button>
+      </div>
+      <div class="login-brand">
+        <img src="/favicon.svg" alt="" class="brand-icon" />
+        <div>
+          <h1 id="loginBrandTitle">nextxch-litewebmail</h1>
+          <p class="muted" data-i18n="loginSubtitle">Schnelles, leichtgewichtiges IMAP/SMTP-Webmail</p>
+        </div>
+      </div>
+
+      <form id="loginForm" class="stack" autocomplete="on">
+        <div class="field">
+          <label for="loginEmail" data-i18n="emailLabel">E-Mail-Adresse</label>
+          <input id="loginEmail" name="email" type="email" autocomplete="username" required placeholder="name@domain.de" />
+        </div>
+        <div class="field">
+          <label for="loginPassword" data-i18n="passwordLabel">Passwort</label>
+          <input id="loginPassword" name="password" type="password" autocomplete="current-password" required />
+        </div>
+
+        <details id="customServerBox" class="custom-server hidden">
+          <summary data-i18n="customServerSummary">Eigenen Mailserver angeben (optional)</summary>
+          <div class="grid-2 mt-8">
+            <div class="field">
+              <label for="customImapHost">IMAP Host</label>
+              <input id="customImapHost" type="text" placeholder="mail.example.com" />
+            </div>
+            <div class="field">
+              <label for="customImapPort">IMAP Port</label>
+              <input id="customImapPort" type="number" value="993" min="1" max="65535" />
+            </div>
+            <div class="field">
+              <label for="customSmtpHost">SMTP Host</label>
+              <input id="customSmtpHost" type="text" placeholder="mail.example.com" />
+            </div>
+            <div class="field">
+              <label for="customSmtpPort">SMTP Port</label>
+              <input id="customSmtpPort" type="number" value="587" min="1" max="65535" />
+            </div>
+          </div>
+        </details>
+
+        <div id="loginError" class="alert-error hidden" role="alert"></div>
+
+        <button id="btnLogin" type="submit" class="btn btn-primary btn-full" data-i18n="signInBtn">Anmelden</button>
+      </form>
+
+      <div id="loginSavedAccounts" class="login-saved-accounts hidden">
+        <div class="login-saved-title" data-i18n="signedInAccounts">Bereits angemeldete Konten</div>
+        <div id="loginSavedAccountsList" class="login-saved-list"></div>
+      </div>
+
+      <div class="login-controls">
+        <button id="btnLoginLang" type="button" class="btn-link">EN / DE</button>
+        <button id="btnLoginTheme" type="button" class="btn-link" data-i18n="toggleTheme">Design wechseln</button>
+      </div>
+
+      <footer id="loginPoweredBy" class="powered-by">
+        <span>Open Source (AGPLv3) · </span>
+        <a href="https://nextxch.com/litewebmail/" target="_blank" rel="noopener noreferrer">nextxch-litewebmail</a>
+        <span> · </span>
+        <a href="https://nextxch.com" target="_blank" rel="noopener noreferrer">nextxch.com</a>
+        <span> · </span>
+        <a href="https://github.com/nextxch/nextxch-litewebmail" target="_blank" rel="noopener noreferrer">GitHub</a>
+      </footer>
+    </div>
+  </main>
+
+  <!-- MAIN WORKSPACE VIEW -->
+  <div id="appView" class="app-shell hidden">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button id="btnToggleSidebar" type="button" class="icon-btn mobile-only" aria-label="Menu">
+          <svg viewBox="0 0 24 24"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
+        </button>
+        <div class="topbar-brand">
+          <img src="/favicon.svg" alt="" class="brand-icon-sm" />
+          <span id="appBrandTitle" class="brand-name">nextxch-litewebmail</span>
+        </div>
+      </div>
+
+      <form id="searchForm" class="search-wrap">
+        <button id="btnSearchGo" type="submit" class="search-go-btn" data-i18n-title="searchBtn" title="Suchen">
+          <svg class="search-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        </button>
+        <input id="searchInput" type="search" data-i18n-ph="searchPh" placeholder="E-Mails durchsuchen… (/)" />
+        <button id="btnClearSearch" type="button" class="icon-btn-sm hidden" data-i18n-title="clearSearch" title="Suche zurücksetzen">&times;</button>
+      </form>
+
+      <div class="topbar-right">
+        <button id="btnMobileSearch" type="button" class="icon-btn mobile-search-btn" data-i18n-title="searchBtn" title="Suchen">
+          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <span id="mobileSearchDot" class="btn-active-dot hidden"></span>
+        </button>
+        <button id="btnMobileCompose" type="button" class="icon-btn mobile-search-btn" data-i18n-title="compose" title="Neue E-Mail">
+          <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+        </button>
+        <div id="accountSwitcherWrap" class="account-switcher">
+          <button id="btnAccountSwitcher" type="button" class="account-pill" aria-haspopup="true" aria-expanded="false" data-i18n-title="switchAccountTitle" title="Konto wechseln oder weiteres anmelden">
+            <span id="liveDot" class="live-dot offline" title="SignalR"></span>
+            <span id="accountPillAvatar" class="acct-avatar-xs"></span>
+            <span id="userEmailLabel" class="acct-pill-email"></span>
+            <span id="accountCountBadge" class="acct-count-badge hidden"></span>
+            <svg class="acct-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+          </button>
+          <div id="accountMenu" class="account-menu hidden" role="menu">
+            <div class="account-menu-head">
+              <span data-i18n="accountsTitle">Angemeldete Konten</span>
+              <span id="accountMenuCount" class="count-pill">1</span>
+            </div>
+            <div id="accountMenuList" class="account-menu-list"></div>
+            <div class="account-menu-foot">
+              <button id="btnAddAccount" type="button" class="account-menu-action" role="menuitem">
+                <svg viewBox="0 0 24 24"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M19 8v6M22 11h-6"/></svg>
+                <span data-i18n="addAccount">Weiteres Konto anmelden</span>
+              </button>
+              <button id="btnNewTabAccount" type="button" class="account-menu-action" role="menuitem">
+                <svg viewBox="0 0 24 24"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/><path d="M15 3h6v6"/><path d="M10 14 21 3"/></svg>
+                <span data-i18n="openInNewTab">In neuem Tab öffnen</span>
+              </button>
+              <button id="btnLogoutAll" type="button" class="account-menu-action danger hidden" role="menuitem">
+                <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+                <span data-i18n="logoutAll">Alle Konten abmelden</span>
+              </button>
+            </div>
+          </div>
+        </div>
+        <button id="btnRefresh" type="button" class="icon-btn" data-i18n-title="refresh" title="Aktualisieren">
+          <svg viewBox="0 0 24 24"><path d="M21 12a9 9 0 1 1-2.64-6.36L21 8"/><path d="M21 3v5h-5"/></svg>
+        </button>
+        <button id="btnSettings" type="button" class="icon-btn" data-i18n-title="settings" title="Einstellungen">
+          <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9c.26.6.85 1 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
+        </button>
+        <button id="btnLogout" type="button" class="icon-btn desktop-logout-btn" data-i18n-title="logout" title="Abmelden">
+          <svg viewBox="0 0 24 24"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div id="connectionBanner" class="conn-banner hidden" role="alert" aria-live="assertive">
+      <div class="conn-banner-main">
+        <svg viewBox="0 0 24 24" class="conn-banner-ico" aria-hidden="true"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/></svg>
+        <span id="connectionBannerText"></span>
+      </div>
+      <button id="btnReconnectNow" type="button" class="conn-banner-btn" data-i18n="reconnectNow">Erneut verbinden</button>
+    </div>
+
+    <div class="workspace">
+      <div id="sidebarBackdrop" class="sidebar-backdrop hidden"></div>
+
+      <!-- SIDEBAR -->
+      <aside id="sidebar" class="sidebar">
+        <div id="sidebarAccountBox" class="sidebar-account-box mobile-only">
+          <button id="btnSidebarAccountSwitch" type="button" class="sidebar-account-btn">
+            <span id="sidebarAccountAvatar" class="acct-avatar-xs"></span>
+            <span id="sidebarAccountEmail" class="sidebar-account-email"></span>
+            <span class="sidebar-account-switch-lbl" data-i18n="switchShort">Wechseln</span>
+          </button>
+        </div>
+        <div class="sidebar-top">
+          <button id="btnCompose" type="button" class="btn btn-primary btn-full">
+            <svg viewBox="0 0 24 24" class="btn-ico"><path d="M12 5v14M5 12h14"/></svg>
+            <span data-i18n="compose">Neue E-Mail</span>
+          </button>
+        </div>
+
+        <div class="sidebar-head">
+          <span data-i18n="folders">Ordner</span>
+          <span class="sidebar-head-actions">
+            <button id="btnManageFolders" type="button" class="icon-btn-sm" data-i18n-title="manageFolders" title="Ordner, Abos &amp; Namen verwalten">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 6h16M4 12h16M4 18h10"/><circle cx="18" cy="18" r="2.5"/></svg>
+            </button>
+            <button id="btnNewFolder" type="button" class="icon-btn-sm" data-i18n-title="newFolder" title="Neuer Ordner">+</button>
+          </span>
+        </div>
+
+        <nav id="folderList" class="folder-list" aria-label="Mail folders"></nav>
+
+        <div class="sidebar-footer">
+          <div id="quotaBox" class="quota-box hidden">
+            <div class="quota-row">
+              <span data-i18n="storage">Speicher</span>
+              <span id="quotaText"></span>
+            </div>
+            <div class="quota-track"><div id="quotaBar" class="quota-fill"></div></div>
+          </div>
+          <div id="sidebarPoweredBy" class="sidebar-brand-foot">
+            <a href="https://nextxch.com/litewebmail/" target="_blank" rel="noopener noreferrer">nextxch-litewebmail</a>
+            <span> · </span>
+            <a href="https://nextxch.com" target="_blank" rel="noopener noreferrer">nextxch.com</a>
+            <span> · </span>
+            <a href="https://github.com/nextxch/nextxch-litewebmail" target="_blank" rel="noopener noreferrer">GitHub</a>
+          </div>
+        </div>
+      </aside>
+
+      <div id="resizeSidebar" class="pane-resizer" role="separator" aria-orientation="vertical" title="Ordnerleiste anpassen (Doppelklick: Standard)"></div>
+
+      <!-- MESSAGE LIST -->
+      <section id="listPane" class="list-pane">
+        <div class="list-header">
+          <div class="list-title-row">
+            <label class="chk-wrap" title="Alle auswählen">
+              <input id="chkSelectAll" type="checkbox" />
+            </label>
+            <h2 id="currentFolderTitle">INBOX</h2>
+            <span id="listCountBadge" class="count-pill">0</span>
+            <button id="btnEmptyFolder" type="button" class="btn btn-danger-ghost btn-xs hidden" data-i18n="emptyFolder">Leeren</button>
+          </div>
+
+          <div class="filter-bar">
+            <button type="button" class="filter-chip active" data-filter="all" data-i18n="filterAll">Alle</button>
+            <button type="button" class="filter-chip" data-filter="unread" data-i18n="filterUnread">Ungelesen</button>
+            <button type="button" class="filter-chip" data-filter="flagged" data-i18n="filterFlagged">Markiert</button>
+          </div>
+
+          <div id="searchStatusBar" class="search-status-bar hidden">
+            <span id="searchStatusText" class="search-status-text"></span>
+            <button id="btnToggleSearchScope" type="button" class="btn btn-ghost btn-xs"></button>
+            <button id="btnResetSearchBar" type="button" class="icon-btn-sm" data-i18n-title="clearSearch" title="Suche zurücksetzen">&times;</button>
+          </div>
+
+          <div id="bulkBar" class="bulk-bar hidden" role="toolbar" aria-label="Auswahl-Aktionen">
+            <div class="bulk-left">
+              <span id="bulkCount" class="bulk-count"></span>
+              <button id="btnBulkClear" type="button" class="bulk-clear-btn" data-i18n-title="clearSelection" title="Auswahl aufheben" aria-label="Auswahl aufheben">&times;</button>
+            </div>
+            <div class="bulk-actions">
+              <button id="btnBulkMove" type="button" class="bulk-btn bulk-btn-primary" data-i18n-title="moveTo" title="Verschieben nach…">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M12 11v6"/><path d="m9 14 3-3 3 3"/></svg>
+                <span data-i18n="moveShort">Verschieben</span>
+              </button>
+              <button id="btnBulkRead" type="button" class="bulk-btn bulk-icon-btn" data-i18n-title="markRead" title="Gelesen" aria-label="Gelesen">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 13V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l2-1.14"/><path d="m22 8-10 6L2 8"/><path d="m16 19 2 2 4-4"/></svg>
+              </button>
+              <button id="btnBulkUnread" type="button" class="bulk-btn bulk-icon-btn" data-i18n-title="markUnread" title="Ungelesen" aria-label="Ungelesen">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>
+              </button>
+              <button id="btnBulkStar" type="button" class="bulk-btn bulk-icon-btn" data-i18n-title="star" title="Markieren" aria-label="Markieren">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              </button>
+              <button id="btnBulkDelete" type="button" class="bulk-btn bulk-icon-btn bulk-btn-danger" data-i18n-title="delete" title="Löschen" aria-label="Löschen">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div id="messageList" class="message-list" tabindex="-1"></div>
+
+        <div class="list-pager">
+          <button id="btnPrevPage" type="button" class="btn btn-ghost btn-xs" disabled data-i18n="prevPage">Zurück</button>
+          <span id="pagerInfo" class="muted-sm">1 / 1</span>
+          <button id="btnNextPage" type="button" class="btn btn-ghost btn-xs" disabled data-i18n="nextPage">Weiter</button>
+        </div>
+      </section>
+
+      <div id="resizeList" class="pane-resizer" role="separator" aria-orientation="vertical" title="E-Mail-Liste anpassen (Doppelklick: Standard)"></div>
+
+      <!-- READING PANE -->
+      <section id="readerPane" class="reader-pane">
+        <div id="readerEmpty" class="reader-empty">
+          <svg viewBox="0 0 24 24" class="empty-ico"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>
+          <p data-i18n="selectMessage">Wählen Sie eine E-Mail zum Lesen aus</p>
+        </div>
+
+        <article id="readerContent" class="reader-content hidden">
+          <div class="reader-toolbar">
+            <button id="btnBackToList" type="button" class="rt-btn rt-icon-btn mobile-only" data-i18n-title="back" title="Zurück">
+              <svg viewBox="0 0 24 24"><path d="m15 18-6-6 6-6"/></svg>
+            </button>
+
+            <div class="rt-group">
+              <button id="btnReply" type="button" class="rt-btn rt-btn-primary">
+                <svg viewBox="0 0 24 24"><polyline points="9 17 4 12 9 7"/><path d="M20 18v-2a4 4 0 0 0-4-4H4"/></svg>
+                <span data-i18n="reply">Antworten</span>
+              </button>
+              <button id="btnReplyAll" type="button" class="rt-btn reader-desk-act" data-i18n-title="replyAll" title="Allen antworten">
+                <svg viewBox="0 0 24 24"><polyline points="7 17 2 12 7 7"/><polyline points="12 17 7 12 12 7"/><path d="M22 18v-2a4 4 0 0 0-4-4H7"/></svg>
+                <span data-i18n="replyAll">Allen</span>
+              </button>
+
+              <div id="forwardMenuWrap" class="rt-popover-wrap reader-desk-act">
+                <div id="forwardSplitGroup" class="rt-split">
+                  <button id="btnForward" type="button" class="rt-btn">
+                    <svg viewBox="0 0 24 24"><polyline points="15 17 20 12 15 7"/><path d="M4 18v-2a4 4 0 0 1 4-4h12"/></svg>
+                    <span id="btnForwardLbl" data-i18n="forward">Weiterleiten</span>
+                  </button>
+                  <button id="btnForwardMenu" type="button" class="rt-btn rt-split-caret hidden" aria-haspopup="true" aria-expanded="false" data-i18n-title="forwardOptions" title="Weiterleitungsoptionen">
+                    <svg viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></svg>
+                  </button>
+                </div>
+                <div id="forwardMenu" class="rt-menu hidden" role="menu">
+                  <button id="btnForwardWithAttItem" type="button" class="rt-menu-item" role="menuitem">
+                    <svg viewBox="0 0 24 24"><path d="m21.44 11.05-9.19 9.19a6 6 0 0 1-8.49-8.49l8.57-8.57A4 4 0 1 1 18 8.84l-8.59 8.57a2 2 0 0 1-2.83-2.83l8.49-8.48"/></svg>
+                    <span id="forwardWithAttMenuLbl" data-i18n="forwardWithAtt">Weiterleiten (mit Anhängen)</span>
+                  </button>
+                  <button id="btnForwardNoAtt" type="button" class="rt-menu-item" role="menuitem">
+                    <svg viewBox="0 0 24 24"><polyline points="15 17 20 12 15 7"/><path d="M4 18v-2a4 4 0 0 1 4-4h12"/></svg>
+                    <span data-i18n="forwardNoAttTitle">Weiterleiten ohne Anhänge</span>
+                  </button>
+                </div>
+              </div>
+
+              <button id="btnEditDraft" type="button" class="rt-btn rt-btn-primary hidden">
+                <svg viewBox="0 0 24 24"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>
+                <span data-i18n="editDraft">Entwurf bearbeiten</span>
+              </button>
+            </div>
+
+            <span class="spacer"></span>
+
+            <div class="rt-group rt-actions-right">
+              <button id="btnReaderUnread" type="button" class="rt-btn rt-icon-btn reader-desk-act" data-i18n-title="markUnread" title="Als ungelesen markieren">
+                <svg viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>
+              </button>
+              <button id="btnReaderStar" type="button" class="rt-btn rt-icon-btn reader-desk-act" data-i18n-title="star" title="Markieren">
+                <svg viewBox="0 0 24 24"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+              </button>
+
+              <div id="readerMoveWrap" class="rt-popover-wrap reader-desk-act">
+                <button id="btnReaderMove" type="button" class="rt-btn rt-icon-btn" aria-haspopup="true" aria-expanded="false" data-i18n-title="moveTo" title="Verschieben nach…">
+                  <svg viewBox="0 0 24 24"><path d="M4 20h16a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.93a2 2 0 0 1-1.66-.9l-.82-1.2A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13c0 1.1.9 2 2 2Z"/><path d="M12 10v6"/><path d="m9 13 3-3 3 3"/></svg>
+                </button>
+                <div id="readerMoveMenu" class="rt-menu rt-menu-right rt-menu-scroll hidden" role="menu">
+                  <div class="rt-menu-head" data-i18n="moveTo">Verschieben nach…</div>
+                  <div id="readerMoveMenuList"></div>
+                </div>
+              </div>
+
+              <button id="btnReaderDelete" type="button" class="rt-btn rt-icon-btn rt-btn-danger" data-i18n-title="delete" title="Löschen">
+                <svg viewBox="0 0 24 24"><path d="M3 6h18"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6"/><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/><path d="M10 11v6M14 11v6"/></svg>
+              </button>
+
+              <span class="rt-sep reader-desk-act" aria-hidden="true"></span>
+
+              <div id="readerMoreWrap" class="rt-popover-wrap">
+                <button id="btnReaderMore" type="button" class="rt-btn rt-icon-btn" aria-haspopup="true" aria-expanded="false" data-i18n-title="moreActions" title="Weitere Aktionen">
+                  <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="5" cy="12" r="1.4" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1.4" fill="currentColor" stroke="none"/></svg>
+                </button>
+                <div id="readerMoreMenu" class="rt-menu rt-menu-right hidden" role="menu">
+                  <button id="btnReaderPrint" type="button" class="rt-menu-item" role="menuitem">
+                    <svg viewBox="0 0 24 24"><polyline points="6 9 6 2 18 2 18 9"/><path d="M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/></svg>
+                    <span data-i18n="print">Drucken</span>
+                  </button>
+                  <button id="btnReaderEml" type="button" class="rt-menu-item" role="menuitem">
+                    <svg viewBox="0 0 24 24"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+                    <span data-i18n="downloadEml">Als .eml herunterladen</span>
+                  </button>
+                  <button id="btnReaderHeaders" type="button" class="rt-menu-item" role="menuitem">
+                    <svg viewBox="0 0 24 24"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>
+                    <span data-i18n="headers">E-Mail-Header</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="reader-meta">
+            <h2 id="readerSubject" class="reader-subject"></h2>
+            <div class="reader-from-row">
+              <div id="readerAvatar" class="avatar"></div>
+              <div class="reader-from-info">
+                <div id="readerFrom" class="reader-from"></div>
+                <div id="readerTo" class="reader-to muted-sm"></div>
+                <div id="readerCc" class="reader-to muted-sm hidden"></div>
+              </div>
+              <div id="readerDate" class="reader-date muted-sm"></div>
+            </div>
+          </div>
+
+          <div id="remoteImagesBar" class="remote-bar hidden">
+            <span data-i18n="remoteImagesBlocked">Externe Bilder wurden zum Schutz Ihrer Privatsphäre blockiert.</span>
+            <div class="remote-bar-actions">
+              <button id="btnLoadRemoteImages" type="button" class="btn btn-ghost btn-xs" data-i18n="loadRemoteImages">Bilder laden</button>
+              <button id="btnAlwaysLoadSender" type="button" class="btn btn-ghost btn-xs" data-i18n="alwaysLoadSender">Immer von diesem Absender</button>
+            </div>
+          </div>
+
+          <div id="attachmentsBar" class="attachments-bar hidden"></div>
+
+          <iframe id="readerFrame" class="reader-frame" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" title="Message body"></iframe>
+          <div id="readerBodyFallback" class="reader-fallback hidden"></div>
+        </article>
+      </section>
+    </div>
+  </div>
+
+  <!-- COMPOSE MODAL -->
+  <div id="composeModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3 id="composeTitle" data-i18n="compose">Neue E-Mail</h3>
+        <button id="btnCloseCompose" type="button" class="icon-btn-sm">&times;</button>
+      </div>
+      <div id="composeOfflineBanner" class="conn-banner conn-banner-inline hidden" role="alert">
+        <div class="conn-banner-main">
+          <svg viewBox="0 0 24 24" class="conn-banner-ico" aria-hidden="true"><path d="M12 9v4"/><path d="M12 17h.01"/><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/></svg>
+          <span id="composeOfflineText"></span>
+        </div>
+        <button id="btnComposeReconnect" type="button" class="conn-banner-btn" data-i18n="reconnectNow">Erneut verbinden</button>
+      </div>
+      <form id="composeForm" class="compose-form">
+        <div class="compose-row">
+          <label for="cmpTo" data-i18n="to">An</label>
+          <input id="cmpTo" type="text" placeholder="empfaenger@domain.de" autocomplete="off" />
+          <button id="btnToggleCcBcc" type="button" class="btn-link">CC / BCC</button>
+        </div>
+        <div id="cmpCcRow" class="compose-row hidden">
+          <label for="cmpCc">CC</label>
+          <input id="cmpCc" type="text" autocomplete="off" />
+        </div>
+        <div id="cmpBccRow" class="compose-row hidden">
+          <label for="cmpBcc">BCC</label>
+          <input id="cmpBcc" type="text" autocomplete="off" />
+        </div>
+        <div class="compose-row">
+          <label for="cmpSubject" data-i18n="subject">Betreff</label>
+          <input id="cmpSubject" type="text" />
+        </div>
+
+        <div class="editor-toolbar">
+          <button type="button" class="ed-btn" data-cmd="bold"><strong>B</strong></button>
+          <button type="button" class="ed-btn" data-cmd="italic"><em>I</em></button>
+          <button type="button" class="ed-btn" data-cmd="underline"><u>U</u></button>
+          <button type="button" class="ed-btn" data-cmd="insertUnorderedList">&bull; List</button>
+          <button type="button" class="ed-btn" data-cmd="removeFormat">Clear</button>
+          <span class="spacer"></span>
+          <button id="btnRestoreSrcAtts" type="button" class="btn btn-ghost btn-xs hidden"></button>
+          <label class="btn btn-ghost btn-xs file-btn">
+            <span data-i18n="attachFiles">Dateien anhängen</span>
+            <input id="cmpFiles" type="file" multiple class="hidden" />
+          </label>
+        </div>
+
+        <div id="cmpEditor" class="compose-editor" contenteditable="true" spellcheck="true"></div>
+        <div id="cmpAttachments" class="cmp-att-list hidden"></div>
+
+        <div class="modal-foot compose-foot">
+          <button id="btnSendMail" type="submit" class="btn btn-primary" data-i18n="send">Senden</button>
+          <button id="btnSaveDraft" type="button" class="btn btn-ghost" data-i18n="saveDraft">Als Entwurf speichern</button>
+          <span id="composeDraftStatus" class="draft-status" aria-live="polite"></span>
+          <span class="spacer"></span>
+          <button id="btnDiscardDraft" type="button" class="btn btn-danger-ghost" data-i18n="discard">Verwerfen</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- SETTINGS MODAL -->
+  <div id="settingsModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3 data-i18n="settings">Einstellungen</h3>
+        <button id="btnCloseSettings" type="button" class="icon-btn-sm">&times;</button>
+      </div>
+      <div class="settings-tabs" role="tablist">
+        <button id="btnSetTabGeneral" type="button" class="settings-tab active" role="tab" aria-selected="true" data-i18n="tabGeneral">Allgemein</button>
+        <button id="btnSetTabFolders" type="button" class="settings-tab" role="tab" aria-selected="false" data-i18n="tabFolders">Ordner, Abos &amp; Namen</button>
+      </div>
+      <div class="modal-body">
+        <div id="setPanelGeneral" class="stack">
+          <div class="field">
+            <label for="setDisplayName" data-i18n="displayName">Absendername</label>
+            <input id="setDisplayName" type="text" placeholder="Max Mustermann" />
+          </div>
+          <div class="field">
+            <label for="setSignature" data-i18n="signature">Signatur</label>
+            <textarea id="setSignature" rows="4" placeholder="Mit freundlichen Grüßen"></textarea>
+          </div>
+          <div class="grid-2">
+            <div class="field">
+              <label for="setLang" data-i18n="language">Sprache</label>
+              <select id="setLang">
+                <option value="de">Deutsch</option>
+                <option value="en">English</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="setTheme" data-i18n="theme">Design</label>
+              <select id="setTheme">
+                <option value="system" data-i18n="themeSystem">System</option>
+                <option value="light" data-i18n="themeLight">Hell</option>
+                <option value="dark" data-i18n="themeDark">Dunkel</option>
+              </select>
+            </div>
+          </div>
+          <div id="trustedSendersBox" class="field">
+            <label data-i18n="trustedImageSendersLbl">Vertrauenswürdige Absender (Bilder automatisch laden)</label>
+            <div id="trustedSendersList" class="trusted-senders-list"></div>
+          </div>
+          <div id="pwaInstallBox" class="pwa-install-box hidden">
+            <div class="pwa-install-copy">
+              <strong data-i18n="pwaInstallTitle">Als App installieren (PWA)</strong>
+              <span id="pwaInstallHint" class="muted-sm"></span>
+            </div>
+            <button id="btnInstallPwa" type="button" class="btn btn-primary btn-sm hidden" data-i18n="pwaInstallBtn">Installieren</button>
+          </div>
+        </div>
+
+        <div id="setPanelFolders" class="stack hidden">
+          <div class="set-folder-opts">
+            <label class="chk-row">
+              <input id="setOnlySubscribed" type="checkbox" />
+              <span data-i18n="onlySubscribedLbl">Nur abonnierte IMAP-Ordner in der Seitenleiste anzeigen</span>
+            </label>
+            <label class="chk-row">
+              <input id="setShowRealPaths" type="checkbox" />
+              <span data-i18n="showRealPathsLbl">Echte IMAP-Pfade unter Ordnernamen anzeigen</span>
+            </label>
+          </div>
+
+          <div class="set-special-box">
+            <div class="set-subhead" data-i18n="specialFoldersTitle">Sonderordner-Zuordnung (pro Konto)</div>
+            <div class="grid-3">
+              <div class="field">
+                <label for="setSentFolder" data-i18n="roleSent">Gesendet</label>
+                <select id="setSentFolder"></select>
+              </div>
+              <div class="field">
+                <label for="setDraftsFolder" data-i18n="roleDrafts">Entwürfe</label>
+                <select id="setDraftsFolder"></select>
+              </div>
+              <div class="field">
+                <label for="setTrashFolder" data-i18n="roleTrash">Papierkorb</label>
+                <select id="setTrashFolder"></select>
+              </div>
+            </div>
+          </div>
+
+          <div class="set-subhead-row">
+            <span class="set-subhead" data-i18n="imapFoldersTableTitle">IMAP-Abonnements, echte Server-Pfade &amp; Anzeigenamen</span>
+            <span id="setFolderCountHint" class="muted-sm"></span>
+          </div>
+          <div class="set-folders-wrap">
+            <table class="set-folders-table">
+              <thead>
+                <tr>
+                  <th style="width:52px" data-i18n="colSubscribed">Abo</th>
+                  <th data-i18n="colRealPath">Echter IMAP-Pfad</th>
+                  <th style="width:215px" data-i18n="colDisplayName">Anzeigename (Naming)</th>
+                </tr>
+              </thead>
+              <tbody id="settingsFoldersBody"></tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot settings-foot">
+        <div class="settings-legal">
+          <span class="muted-sm" id="settingsVersion"></span>
+          <span class="settings-legal-links muted-sm">
+            <a href="/LICENSE" target="_blank" rel="noopener noreferrer">AGPLv3</a>
+            &middot;
+            <a href="https://github.com/nextxch/nextxch-litewebmail" target="_blank" rel="noopener noreferrer" data-i18n="sourceCode">Quellcode</a>
+            &middot;
+            <a href="/THIRD_PARTY_NOTICES.md" target="_blank" rel="noopener noreferrer" data-i18n="thirdPartyLicenses">Drittanbieter-Lizenzen</a>
+          </span>
+        </div>
+        <span class="spacer"></span>
+        <button id="btnSaveSettings" type="button" class="btn btn-primary" data-i18n="save">Speichern</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- HEADERS MODAL -->
+  <div id="headersModal" class="modal-backdrop hidden" role="dialog" aria-modal="true">
+    <div class="modal modal-lg">
+      <div class="modal-head">
+        <h3 data-i18n="headers">E-Mail-Header</h3>
+        <button id="btnCloseHeaders" type="button" class="icon-btn-sm">&times;</button>
+      </div>
+      <div class="modal-body">
+        <pre id="headersPre" class="headers-pre"></pre>
+      </div>
+      <div class="modal-foot">
+        <button id="btnCopyHeaders" type="button" class="btn btn-ghost" data-i18n="copy">Kopieren</button>
+        <span class="spacer"></span>
+        <button id="btnOkHeaders" type="button" class="btn btn-primary" data-i18n="close">Schließen</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MOBILE SEARCH POPUP MODAL -->
+  <div id="searchModal" class="modal-backdrop modal-top hidden" role="dialog" aria-modal="true" aria-labelledby="searchModalTitle">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h3 id="searchModalTitle" data-i18n="searchTitle">E-Mails durchsuchen</h3>
+        <button id="btnCloseSearchModal" type="button" class="icon-btn-sm">&times;</button>
+      </div>
+      <form id="mobileSearchForm" class="modal-body stack">
+        <div class="mobile-search-input-wrap">
+          <svg class="search-ico" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+          <input id="mobileSearchInput" type="search" enterkeyhint="search" autocomplete="off" data-i18n-ph="searchModalPh" placeholder="Suchbegriff eingeben…" />
+          <button id="btnClearMobileSearchInput" type="button" class="icon-btn-sm hidden" data-i18n-title="clearSearch" title="Suche zurücksetzen">&times;</button>
+        </div>
+
+        <div class="field">
+          <label data-i18n="searchScopeLbl">Suchbereich</label>
+          <div class="scope-pills">
+            <button id="btnScopeHeaders" type="button" class="scope-pill active" data-scope="headers" data-i18n="searchScopeHeaders">Betreff &amp; Absender</button>
+            <button id="btnScopeFull" type="button" class="scope-pill" data-scope="full" data-i18n="searchScopeFull">Volltext (inkl. Inhalt)</button>
+          </div>
+        </div>
+
+        <div id="recentSearchesBox" class="field hidden">
+          <div class="recent-head">
+            <label data-i18n="recentSearches">Letzte Suchen</label>
+            <button id="btnClearRecentSearches" type="button" class="btn-link" data-i18n="clearRecent">Leeren</button>
+          </div>
+          <div id="recentSearchesList" class="recent-chips"></div>
+        </div>
+
+        <div class="mobile-search-actions">
+          <button id="btnRunMobileSearch" type="submit" class="btn btn-primary btn-full" data-i18n="searchBtn">Suchen</button>
+          <button id="btnResetMobileSearch" type="button" class="btn btn-ghost hidden" data-i18n="clearSearch">Suche zurücksetzen</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- MOBILE READER ACTIONS SHEET -->
+  <div id="readerActionsModal" class="modal-backdrop modal-sheet hidden" role="dialog" aria-modal="true" aria-labelledby="readerActionsTitle">
+    <div class="modal sheet-card">
+      <div class="modal-head">
+        <h3 id="readerActionsTitle" data-i18n="messageActionsTitle">Nachricht</h3>
+        <button id="btnCloseReaderActions" type="button" class="icon-btn-sm">&times;</button>
+      </div>
+      <div id="readerActionsBody" class="modal-body sheet-body">
+        <div id="readerActionsMain" class="sheet-list">
+          <button type="button" class="sheet-item" data-act="replyAll">
+            <span data-i18n="replyAll">Allen antworten</span>
+          </button>
+          <button type="button" class="sheet-item" id="sheetBtnForward" data-act="forward">
+            <span id="sheetForwardLbl" data-i18n="forward">Weiterleiten</span>
+          </button>
+          <button type="button" class="sheet-item hidden" id="sheetBtnForwardNoAtt" data-act="forwardNoAtt">
+            <span data-i18n="forwardNoAttTitle">Weiterleiten ohne Anhänge</span>
+          </button>
+          <button type="button" class="sheet-item" data-act="unread">
+            <span data-i18n="markUnread">Als ungelesen markieren</span>
+          </button>
+          <button type="button" class="sheet-item" id="sheetBtnStar" data-act="star">
+            <span id="sheetStarLbl" data-i18n="star">Markieren</span>
+          </button>
+          <button type="button" class="sheet-item" data-act="movePicker">
+            <span data-i18n="moveTo">Verschieben nach…</span>
+            <span class="sheet-chevron">&rsaquo;</span>
+          </button>
+          <div class="sheet-divider"></div>
+          <button type="button" class="sheet-item" data-act="headers">
+            <span data-i18n="headers">E-Mail-Header</span>
+          </button>
+          <button type="button" class="sheet-item" data-act="eml">
+            <span>.eml herunterladen</span>
+          </button>
+          <button type="button" class="sheet-item" data-act="print">
+            <span data-i18n="print">Drucken</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MOVE TO FOLDER MODAL (DESKTOP DIALOG & MOBILE BOTTOM SHEET) -->
+  <div id="moveFolderModal" class="modal-backdrop move-modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="moveFolderTitle">
+    <div class="modal modal-sm move-modal-card">
+      <div class="modal-head">
+        <h3 id="moveFolderTitle" data-i18n="moveTo">Verschieben nach…</h3>
+        <button id="btnCloseMoveFolder" type="button" class="icon-btn-sm">&times;</button>
+      </div>
+      <div class="move-search-wrap">
+        <svg viewBox="0 0 24 24" class="move-search-ico" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg>
+        <input id="moveFolderFilter" type="search" autocomplete="off" spellcheck="false" data-i18n-ph="filterFoldersPh" placeholder="Ordner filtern…" />
+      </div>
+      <div id="moveFolderList" class="move-folder-list" role="listbox"></div>
+    </div>
+  </div>
+
+  <!-- ACCOUNT MENU BACKDROP (MOBILE) -->
+  <div id="accountBackdrop" class="account-backdrop hidden"></div>
+
+  <!-- CONFIRM / PROMPT DIALOG MODAL -->
+  <div id="dialogModal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="dialogTitle">
+    <div class="modal modal-sm dialog-card">
+      <div class="dialog-body">
+        <div id="dialogIcon" class="dialog-icon danger" aria-hidden="true"></div>
+        <div class="dialog-copy">
+          <h3 id="dialogTitle" class="dialog-title"></h3>
+          <p id="dialogMessage" class="dialog-msg"></p>
+          <div id="dialogDetail" class="dialog-detail hidden"></div>
+          <p id="dialogHint" class="dialog-hint hidden"></p>
+          <div id="dialogInputWrap" class="dialog-input-wrap hidden">
+            <input id="dialogInput" type="text" autocomplete="off" />
+          </div>
+        </div>
+      </div>
+      <div class="modal-foot dialog-foot">
+        <button id="btnDialogCancel" type="button" class="btn btn-ghost" data-i18n="cancel">Abbrechen</button>
+        <button id="btnDialogConfirm" type="button" class="btn btn-danger"></button>
+      </div>
+    </div>
+  </div>
+
+  <!-- BLOCKING CONNECTION LOST / SESSION EXPIRED MODAL -->
+  <div id="connectionModal" class="modal-backdrop conn-modal-backdrop hidden" role="alertdialog" aria-modal="true" aria-labelledby="connModalTitle">
+    <div class="modal modal-sm conn-modal-card">
+      <div class="conn-modal-body">
+        <div id="connModalIcon" class="conn-modal-icon is-waiting" aria-hidden="true">
+          <span class="conn-modal-spinner"></span>
+        </div>
+        <h3 id="connModalTitle" class="conn-modal-title" data-i18n="connModalWaitingTitle">Warte auf Verbindung…</h3>
+        <p id="connModalMsg" class="conn-modal-msg"></p>
+        <div id="connModalMeta" class="conn-modal-meta"></div>
+      </div>
+      <div class="conn-modal-actions">
+        <button id="btnConnModalRetry" type="button" class="btn btn-primary" data-i18n="reconnectNow">Erneut verbinden</button>
+        <button id="btnConnModalRefresh" type="button" class="btn btn-ghost" data-i18n="connModalRefresh">Seite neu laden</button>
+        <button id="btnConnModalLogin" type="button" class="btn btn-danger-ghost" data-i18n="connModalGotoLogin">Zum Login</button>
+      </div>
+      <div id="connModalComposeWrap" class="conn-modal-compose-wrap hidden">
+        <button id="btnConnModalKeepCompose" type="button" class="btn-link" data-i18n="connModalBackToDraft">Zurück zum offenen Entwurf</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- MESSAGE LIST CONTEXT MENU (RIGHT-CLICK) -->
+  <div id="msgContextMenu" class="ctx-menu hidden" role="menu">
+    <div id="ctxMenuHead" class="rt-menu-head hidden"></div>
+    <button type="button" class="rt-menu-item" data-ctx="move" role="menuitem">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/><path d="M12 11v6"/><path d="m9 14 3-3 3 3"/></svg>
+      <span id="ctxMoveLbl" data-i18n="moveTo">Verschieben nach…</span>
+    </button>
+    <div class="sheet-divider"></div>
+    <button type="button" class="rt-menu-item" data-ctx="read" role="menuitem">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M22 13V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l2-1.14"/><path d="m22 8-10 6L2 8"/><path d="m16 19 2 2 4-4"/></svg>
+      <span data-i18n="markRead">Gelesen</span>
+    </button>
+    <button type="button" class="rt-menu-item" data-ctx="unread" role="menuitem">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 7 9 6 9-6"/></svg>
+      <span data-i18n="markUnread">Ungelesen</span>
+    </button>
+    <button type="button" class="rt-menu-item" data-ctx="star" role="menuitem">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>
+      <span id="ctxStarLbl" data-i18n="star">Markieren</span>
+    </button>
+    <div class="sheet-divider"></div>
+    <button type="button" class="rt-menu-item ctx-danger" data-ctx="delete" role="menuitem">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/></svg>
+      <span id="ctxDeleteLbl" data-i18n="delete">Löschen</span>
+    </button>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/vendor/signalr.min.js?v=1.21.2" defer></script>
+  <script src="/app.js?v=1.21.2" defer></script>
+</body>
+</html>
