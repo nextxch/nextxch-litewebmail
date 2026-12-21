@@ -1007,7 +1007,8 @@
         if (isActive) {
           const mark = document.createElement('span');
           mark.className = 'account-row-active-mark';
-          mark.textContent = '✓';
+          mark.setAttribute('aria-hidden', 'true');
+          mark.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg>';
           row.appendChild(mark);
         }
 
@@ -2073,7 +2074,7 @@
         const btnRen = document.createElement('button');
         btnRen.type = 'button';
         btnRen.className = 'folder-act-btn';
-        btnRen.textContent = '✎';
+        btnRen.innerHTML = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>';
         btnRen.addEventListener('click', (ev) => { ev.stopPropagation(); renameFolder(f); });
         const btnDel = document.createElement('button');
         btnDel.type = 'button';
@@ -2545,7 +2546,8 @@
       const star = document.createElement('button');
       star.type = 'button';
       star.className = 'star-btn' + (m.isFlagged ? ' flagged' : '');
-      star.textContent = m.isFlagged ? '★' : '☆';
+      star.setAttribute('aria-pressed', m.isFlagged ? 'true' : 'false');
+      star.innerHTML = '<svg viewBox="0 0 24 24" width="14" height="14" fill="' + (m.isFlagged ? 'currentColor' : 'none') + '" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/></svg>';
       star.addEventListener('click', async (ev) => {
         ev.stopPropagation();
         await setFlags([m.uid], { flagged: !m.isFlagged });
