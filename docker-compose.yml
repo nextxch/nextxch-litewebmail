@@ -24,5 +24,3 @@ services:
       LiteWebmail__BrandTitle: "nextxch-litewebmail"
       LiteWebmail__MaxAttachmentMb: "25"
       LiteWebmail__SessionIdleMinutes: "480"
-      # Set to true behind an HTTPS reverse proxy (nginx, Caddy, Traefik, IIS)
-      LiteWebmail__RequireHttpsCookies: "true"

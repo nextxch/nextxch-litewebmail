@@ -93,12 +93,20 @@ app.Use(async (ctx, next) =>
     {
         ctx.Response.Headers["Cache-Control"] = "no-store";
         ctx.Response.Headers["Cross-Origin-Resource-Policy"] = "same-origin";
-        // Prevent Cross-Site WebSocket Hijacking (CSWSH): enforce same-origin on hub upgrades/negotiate
+        // Prevent Cross-Site WebSocket Hijacking (CSWSH): enforce exact scheme, host, and port match on hub upgrades/negotiate
         string origin = ctx.Request.Headers.Origin.ToString();
         if (!string.IsNullOrWhiteSpace(origin))
         {
-            if (!Uri.TryCreate(origin, UriKind.Absolute, out var originUri) ||
-                !string.Equals(originUri.Host, ctx.Request.Host.Host, StringComparison.OrdinalIgnoreCase))
+            int requestPort = ctx.Request.Host.Port
+                ?? (string.Equals(ctx.Request.Scheme, "https", StringComparison.OrdinalIgnoreCase) ? 443 : 80);
+            bool validOrigin = Uri.TryCreate(origin, UriKind.Absolute, out var originUri)
+                && (string.Equals(originUri.Scheme, "http", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(originUri.Scheme, "https", StringComparison.OrdinalIgnoreCase))
+                && string.IsNullOrEmpty(originUri.UserInfo)
+                && string.Equals(originUri.Scheme, ctx.Request.Scheme, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(originUri.Host, ctx.Request.Host.Host, StringComparison.OrdinalIgnoreCase)
+                && originUri.Port == requestPort;
+            if (!validOrigin)
             {
                 ctx.Response.StatusCode = StatusCodes.Status403Forbidden;
                 await ctx.Response.WriteAsJsonAsync(new { error = "CROSS_ORIGIN_BLOCKED" });

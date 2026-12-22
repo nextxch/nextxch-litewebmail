@@ -39,7 +39,6 @@ public sealed class WebmailOptions
     public string DefaultLanguage { get; set; } = "de";
     public int MaxAttachmentMb { get; set; } = 25;
     public int SessionIdleMinutes { get; set; } = 480;
-    public bool RequireHttpsCookies { get; set; } = true;
     public bool ShowPoweredBy { get; set; } = true;
 
     public static SecureSocketOptions ParseSocketOptions(string? value, int port)

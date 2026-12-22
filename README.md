@@ -14,12 +14,12 @@ A clean, modern, memory-safe alternative to Roundcube, SnappyMail, and legacy AS
 ## Why nextxch-litewebmail?
 
 - **Zero PHP, zero legacy ASP.NET WebForms:** Runs on modern .NET 11 Minimal API (immune to classic .NET Framework / IIS `System.Web` vulnerabilities such as CVE-2026-142748).
-- **Zero database required:** Authenticates directly against your IMAP/SMTP server. Session credentials live strictly in server RAM with sliding idle timeout and never touch disk or browser storage.
+- **Zero database required:** Authenticates directly against your IMAP/SMTP server. IMAP/SMTP credentials live strictly in server RAM with sliding idle timeout and never touch disk or browser storage (each browser tab stores only an opaque Bearer session token in `sessionStorage`).
 - **Defense-in-depth email security:**
   - Server-side HTML sanitization (`HtmlSanitizer`) + sandboxed `<iframe sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox">` without `allow-scripts` and with a strict inner CSP (`default-src 'none'; script-src 'none'`), plus a double-sanitized closed Shadow DOM fallback.
   - Remote images blocked by default with 1-click reveal per message and optional trusted-sender allowlist.
   - Strict SSRF guard: only configured mail hosts are allowed by default (`EnableCustomServerInput=false`).
-  - CSRF header guard + `HttpOnly; Secure; SameSite=Strict` session cookies + single-use SignalR realtime tickets + login brute-force rate limiting.
+  - Per-tab isolated Bearer token auth (`sessionStorage`, zero auth cookies) + custom `X-Requested-With` CSRF header guard + strict same-origin CSWSH check (exact scheme, host, and port) + single-use SignalR realtime tickets + login brute-force rate limiting.
 - **Real-time push (SignalR + IMAP IDLE):** Instant inbox updates when new emails arrive or another client reads/moves/deletes messages (automatic `NOOP` fallback if the mail server does not advertise IMAP `IDLE`) plus a blocking connection-lost / session-expired recovery modal with automatic reconnect.
 - **Multi-account tabs & PWA:** Per-tab isolated Bearer sessions (`sessionStorage`) plus an in-app multi-account switcher for mobile/PWA installations without cookie collisions.
 - **Fast & clean UI:** Responsive 3-column layout with resizable desktop split panes, Light/Dark mode, German & English, keyboard + mouse multi-select (including Shift/Ctrl range selection, drag-and-drop, right-click context menu, and searchable Move-to-Folder modal), folder subscriptions & real-path display, IMAP quota bar, contiguous range `FETCH` + `SEARCH`, hMailServer-hardened bulk UID operations, attachments (single & ZIP Blob downloads without tokens in URLs), `.eml` export, drag-and-drop compose, 10s automatic draft save, reply/reply-all/forward (with or without attachments), and per-account signature settings.
@@ -65,7 +65,6 @@ All settings under `LiteWebmail` can be overridden via environment variables usi
 | `DefaultLanguage` | `de` | Default UI language (`de` or `en`) |
 | `MaxAttachmentMb` | `25` | Maximum total upload size per outgoing message (MB) |
 | `SessionIdleMinutes` | `480` | Session idle timeout in minutes |
-| `RequireHttpsCookies` | `true` | Marks session cookie as `Secure` (set `false` only for local HTTP testing) |
 | `ShowPoweredBy` | `true` | Displays the subtle footer attribution link to `nextxch-litewebmail` and GitHub |
 
 ## IIS Deployment (Windows Server with .NET 11 Hosting Bundle)

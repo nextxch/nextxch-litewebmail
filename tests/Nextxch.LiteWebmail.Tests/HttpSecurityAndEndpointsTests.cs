@@ -11,7 +11,7 @@ namespace Nextxch.LiteWebmail.Tests;
 
 /// <summary>
 /// Pre-rollout HTTP security, CSRF/CSWSH guard, auth boundary, public endpoint,
-/// service-worker asset parity, and JS hygiene tests for nextxch-litewebmail.
+/// legal notices, service-worker asset parity, and brand/JS hygiene tests for nextxch-litewebmail.
 /// </summary>
 public sealed partial class HttpSecurityAndEndpointsTests : IClassFixture<WebApplicationFactory<Program>>
 {
@@ -22,23 +22,46 @@ public sealed partial class HttpSecurityAndEndpointsTests : IClassFixture<WebApp
         _client = factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
     }
 
-    private static string FindWwwRoot()
+    private static string FindRepoRoot()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
         {
-            string candidate = Path.Combine(dir.FullName, "src", "Nextxch.LiteWebmail", "wwwroot");
-            if (Directory.Exists(candidate)) return candidate;
+            if (File.Exists(Path.Combine(dir.FullName, "Nextxch.LiteWebmail.slnx")))
+            {
+                return dir.FullName;
+            }
             dir = dir.Parent;
         }
-        throw new InvalidOperationException("Could not locate src/Nextxch.LiteWebmail/wwwroot above test output directory.");
+        throw new InvalidOperationException("Could not locate Nextxch.LiteWebmail.slnx above test output directory.");
     }
+
+    private static string FindWwwRoot()
+        => Path.Combine(FindRepoRoot(), "src", "Nextxch.LiteWebmail", "wwwroot");
 
     [GeneratedRegex(@"/(?:app\.css|app\.js|vendor/signalr\.min\.js)\?v=([A-Za-z0-9._\-]+)", RegexOptions.CultureInvariant)]
     private static partial Regex VersionedAssetRx();
 
     [GeneratedRegex(@"[\u2600-\u27BF\u2B50\u2B55]|\p{Cs}", RegexOptions.CultureInvariant)]
     private static partial Regex DingbatOrEmojiRx();
+
+    [GeneratedRegex(@"(?<![A-Za-z0-9_])Nextxch(?![A-Za-z0-9_.])", RegexOptions.CultureInvariant)]
+    private static partial Regex CapitalizedBrandRx();
+
+    private static void AssertNodeCheckPasses(string jsPath)
+    {
+        var psi = new ProcessStartInfo("node", $"--check \"{jsPath}\"")
+        {
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+            CreateNoWindow = true
+        };
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start node process.");
+        string stderr = proc.StandardError.ReadToEnd();
+        proc.WaitForExit(15_000);
+        Assert.True(proc.HasExited && proc.ExitCode == 0, $"node --check failed on {jsPath}: {stderr}");
+    }
 
     [Fact]
     public async Task SecurityHeaders_EmittedOnIndexAndApiResponses()
@@ -93,22 +116,32 @@ public sealed partial class HttpSecurityAndEndpointsTests : IClassFixture<WebApp
         Assert.Equal(HttpStatusCode.Forbidden, respWrongHeader.StatusCode);
     }
 
-    [Fact]
-    public async Task CswshGuard_BlocksForeignOriginOnHubNegotiate()
+    [Theory]
+    [InlineData("https://evil.attacker.example")]
+    [InlineData("https://localhost")]
+    [InlineData("http://localhost:8080")]
+    [InlineData("http://localhost:8443")]
+    [InlineData("http://user@localhost")]
+    [InlineData("null")]
+    public async Task CswshGuard_BlocksForeignCrossSchemeAndCrossPortOriginsOnHubNegotiate(string blockedOrigin)
     {
-        using var foreignReq = new HttpRequestMessage(HttpMethod.Post, "/hubs/mail/negotiate?negotiateVersion=1");
-        foreignReq.Headers.Add("Origin", "https://evil.attacker.example");
+        using var req = new HttpRequestMessage(HttpMethod.Post, "/hubs/mail/negotiate?negotiateVersion=1");
+        req.Headers.Add("Origin", blockedOrigin);
 
-        var foreignResp = await _client.SendAsync(foreignReq);
-        Assert.Equal(HttpStatusCode.Forbidden, foreignResp.StatusCode);
-        using (var doc = JsonDocument.Parse(await foreignResp.Content.ReadAsStringAsync()))
-        {
-            Assert.Equal("CROSS_ORIGIN_BLOCKED", doc.RootElement.GetProperty("error").GetString());
-        }
+        var resp = await _client.SendAsync(req);
+        Assert.Equal(HttpStatusCode.Forbidden, resp.StatusCode);
+        using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+        Assert.Equal("CROSS_ORIGIN_BLOCKED", doc.RootElement.GetProperty("error").GetString());
+    }
 
-        // Same-origin request passes CSWSH check and then fails realtime ticket auth with 401
+    [Theory]
+    [InlineData("http://localhost")]
+    [InlineData("http://localhost:80")]
+    public async Task CswshGuard_AllowsExactSameOriginOnHubNegotiate(string allowedOrigin)
+    {
+        // Exact same-origin request passes CSWSH check and then fails realtime ticket auth with 401
         using var sameOriginReq = new HttpRequestMessage(HttpMethod.Post, "/hubs/mail/negotiate?negotiateVersion=1");
-        sameOriginReq.Headers.Add("Origin", "http://localhost");
+        sameOriginReq.Headers.Add("Origin", allowedOrigin);
         var sameOriginResp = await _client.SendAsync(sameOriginReq);
         Assert.Equal(HttpStatusCode.Unauthorized, sameOriginResp.StatusCode);
     }
@@ -131,7 +164,7 @@ public sealed partial class HttpSecurityAndEndpointsTests : IClassFixture<WebApp
     }
 
     [Fact]
-    public async Task PublicEndpoints_HealthManifestAndConfig_Return200()
+    public async Task PublicEndpoints_HealthManifestConfigAndLegalNotices_Return200()
     {
         var health = await _client.GetAsync("/health");
         Assert.Equal(HttpStatusCode.OK, health.StatusCode);
@@ -157,14 +190,28 @@ public sealed partial class HttpSecurityAndEndpointsTests : IClassFixture<WebApp
             Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("brandTitle").GetString()));
             Assert.False(string.IsNullOrWhiteSpace(doc.RootElement.GetProperty("version").GetString()));
         }
+
+        var license = await _client.GetAsync("/LICENSE");
+        Assert.Equal(HttpStatusCode.OK, license.StatusCode);
+        Assert.Equal("text/plain", license.Content.Headers.ContentType?.MediaType);
+        string licenseBody = await license.Content.ReadAsStringAsync();
+        Assert.Contains("GNU AFFERO GENERAL PUBLIC LICENSE", licenseBody, StringComparison.OrdinalIgnoreCase);
+
+        var notices = await _client.GetAsync("/THIRD_PARTY_NOTICES.md");
+        Assert.Equal(HttpStatusCode.OK, notices.StatusCode);
+        Assert.Equal("text/plain", notices.Content.Headers.ContentType?.MediaType);
+        string noticesBody = await notices.Content.ReadAsStringAsync();
+        Assert.Contains("MailKit", noticesBody, StringComparison.Ordinal);
+        Assert.Contains("HtmlSanitizer", noticesBody, StringComparison.Ordinal);
     }
 
     [Fact]
-    public void ServiceWorkerAndIndexHtml_MatchVersionedAssets_AndAppJsPassesNodeCheckWithZeroDingbats()
+    public void ServiceWorkerAndIndexHtml_MatchVersionedAssets_AndJsPassesNodeCheck()
     {
         string wwwroot = FindWwwRoot();
         string indexHtml = File.ReadAllText(Path.Combine(wwwroot, "index.html"), Encoding.UTF8);
-        string swJs = File.ReadAllText(Path.Combine(wwwroot, "sw.js"), Encoding.UTF8);
+        string swJsPath = Path.Combine(wwwroot, "sw.js");
+        string swJs = File.ReadAllText(swJsPath, Encoding.UTF8);
         string appJsPath = Path.Combine(wwwroot, "app.js");
         string appJs = File.ReadAllText(appJsPath, Encoding.UTF8);
 
@@ -187,21 +234,37 @@ public sealed partial class HttpSecurityAndEndpointsTests : IClassFixture<WebApp
         string expectedTag = VersionedAssetRx().Match(indexHtml).Groups[1].Value;
         Assert.Contains($"nx-litewebmail-shell-v{expectedTag}", swJs, StringComparison.Ordinal);
 
-        // Verify zero BMP dingbats, emojis, or em-dashes in app.js
+        // Verify zero BMP dingbats, emojis, or em-dashes in app.js and sw.js
         Assert.False(DingbatOrEmojiRx().IsMatch(appJs), "wwwroot/app.js must not contain BMP dingbats or emojis.");
         Assert.DoesNotContain("\u2014", appJs, StringComparison.Ordinal);
+        Assert.False(DingbatOrEmojiRx().IsMatch(swJs), "wwwroot/sw.js must not contain BMP dingbats or emojis.");
+        Assert.DoesNotContain("\u2014", swJs, StringComparison.Ordinal);
 
-        // Verify app.js syntax via node --check
-        var psi = new ProcessStartInfo("node", $"--check \"{appJsPath}\"")
+        // Verify app.js and sw.js syntax via node --check
+        AssertNodeCheckPasses(appJsPath);
+        AssertNodeCheckPasses(swJsPath);
+    }
+
+    [Fact]
+    public void BrandAndTypographyHygiene_EnforcedOnIndexHtmlAndReadme()
+    {
+        string repoRoot = FindRepoRoot();
+        string indexHtmlPath = Path.Combine(FindWwwRoot(), "index.html");
+        string readmePath = Path.Combine(repoRoot, "README.md");
+
+        foreach (var (label, fullPath) in new[] { ("wwwroot/index.html", indexHtmlPath), ("README.md", readmePath) })
         {
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true
-        };
-        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("Failed to start node process.");
-        string stderr = proc.StandardError.ReadToEnd();
-        proc.WaitForExit(15_000);
-        Assert.True(proc.HasExited && proc.ExitCode == 0, $"node --check failed on wwwroot/app.js: {stderr}");
+            string text = File.ReadAllText(fullPath, Encoding.UTF8);
+            Assert.DoesNotContain("\u2014", text, StringComparison.Ordinal);
+            Assert.DoesNotContain("&" + "mdash;", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("&#" + "8212;", text, StringComparison.Ordinal);
+            Assert.False(DingbatOrEmojiRx().IsMatch(text), $"{label} must not contain emojis or BMP dingbats.");
+            Assert.False(CapitalizedBrandRx().IsMatch(text), $"{label} must always use lowercase 'nextxch'.");
+        }
+
+        string readme = File.ReadAllText(readmePath, Encoding.UTF8);
+        Assert.Contains("sessionStorage", readme, StringComparison.Ordinal);
+        Assert.DoesNotContain("RequireHttpsCookies", readme, StringComparison.Ordinal);
+        Assert.DoesNotContain("SameSite=Strict", readme, StringComparison.OrdinalIgnoreCase);
     }
 }
