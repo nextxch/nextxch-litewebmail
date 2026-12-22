@@ -1,15 +1,23 @@
 'use strict';
 
-const CACHE_NAME = 'nx-litewebmail-shell-v1.21.3';
+const CACHE_NAME = 'nx-litewebmail-shell-v1.21.4';
 const SHELL_ASSETS = [
   '/',
-  '/app.css?v=1.21.3',
-  '/app.js?v=1.21.3',
-  '/vendor/signalr.min.js?v=1.21.3',
+  '/app.css?v=1.21.4',
+  '/app.js?v=1.21.4',
+  '/vendor/signalr.min.js?v=1.21.4',
   '/favicon.svg',
   '/icons/icon-192.png',
   '/icons/apple-touch-icon.png'
 ];
+
+function createOfflineResponse() {
+  return new Response('Offline', {
+    status: 503,
+    statusText: 'Service Unavailable',
+    headers: { 'Content-Type': 'text/plain; charset=utf-8' }
+  });
+}
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -62,7 +70,11 @@ self.addEventListener('fetch', (event) => {
           }
           return res;
         })
-        .catch(() => caches.match('/'))
+        .catch(() =>
+          caches.match('/')
+            .then((cached) => cached || createOfflineResponse())
+            .catch(() => createOfflineResponse())
+        )
     );
     return;
   }
@@ -70,16 +82,20 @@ self.addEventListener('fetch', (event) => {
   // Cache-first for immutable versioned assets and static icons
   if (url.searchParams.has('v') || url.pathname.startsWith('/icons/') || url.pathname === '/favicon.svg') {
     event.respondWith(
-      caches.match(req).then((cached) => {
-        if (cached) return cached;
-        return fetch(req).then((res) => {
-          if (res && res.ok && res.type === 'basic') {
-            const copy = res.clone();
-            caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
-          }
-          return res;
-        });
-      })
+      caches.match(req)
+        .catch(() => undefined)
+        .then((cached) => {
+          if (cached) return cached;
+          return fetch(req)
+            .then((res) => {
+              if (res && res.ok && res.type === 'basic') {
+                const copy = res.clone();
+                caches.open(CACHE_NAME).then((c) => c.put(req, copy)).catch(() => {});
+              }
+              return res;
+            })
+            .catch(() => createOfflineResponse());
+        })
     );
   }
 });

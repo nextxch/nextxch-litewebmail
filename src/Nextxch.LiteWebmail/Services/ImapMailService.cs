@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Net;
 using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography.X509Certificates;
@@ -59,17 +60,71 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
                 ValidateServerCertificate(target, cert, chain, errors)
         };
 
+        Socket? pinnedSocket = null;
         try
         {
-            await client.ConnectAsync(target.ImapHost, target.ImapPort, target.ImapSecurity, ct).ConfigureAwait(false);
+            if (target.PinnedImapAddresses is { Count: > 0 } pinnedAddrs)
+            {
+                pinnedSocket = await ConnectPinnedSocketAsync(pinnedAddrs, target.ImapPort, timeoutMs, ct).ConfigureAwait(false);
+                await client.ConnectAsync(pinnedSocket, target.ImapHost, target.ImapPort, target.ImapSecurity, ct).ConfigureAwait(false);
+                pinnedSocket = null;
+            }
+            else
+            {
+                await client.ConnectAsync(target.ImapHost, target.ImapPort, target.ImapSecurity, ct).ConfigureAwait(false);
+            }
             await client.AuthenticateAsync(email, password, ct).ConfigureAwait(false);
             return client;
         }
         catch
         {
+            try { pinnedSocket?.Dispose(); } catch { }
             client.Dispose();
             throw;
         }
+    }
+
+    private static async Task<Socket> ConnectPinnedSocketAsync(
+        IReadOnlyList<IPAddress> addresses,
+        int port,
+        int timeoutMs,
+        CancellationToken ct)
+    {
+        Exception? lastError = null;
+        var ordered = addresses
+            .OrderBy(a => a.AddressFamily == AddressFamily.InterNetwork ? 0 : 1)
+            .ToList();
+
+        using var totalCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        totalCts.CancelAfter(timeoutMs);
+
+        foreach (var ip in ordered)
+        {
+            var socket = new Socket(ip.AddressFamily, SocketType.Stream, ProtocolType.Tcp)
+            {
+                NoDelay = true
+            };
+            try
+            {
+                await socket.ConnectAsync(new IPEndPoint(ip, port), totalCts.Token).ConfigureAwait(false);
+                return socket;
+            }
+            catch (Exception ex)
+            {
+                socket.Dispose();
+                lastError = ex;
+                if (ct.IsCancellationRequested)
+                {
+                    throw new OperationCanceledException(ct);
+                }
+                if (totalCts.IsCancellationRequested)
+                {
+                    throw new TimeoutException($"Connection to mail server timed out after {timeoutMs} ms.", ex);
+                }
+            }
+        }
+
+        throw lastError ?? new SocketException((int)SocketError.HostUnreachable);
     }
 
     public async Task<T> ExecuteImapAsync<T>(
@@ -77,34 +132,33 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
         Func<ImapClient, CancellationToken, Task<T>> action,
         CancellationToken ct)
     {
-        await session.Gate.WaitAsync(ct).ConfigureAwait(false);
-        try
-        {
-            session.Touch();
-            for (int attempt = 0; attempt < 2; attempt++)
-            {
-                if (session.Client is null || !session.Client.IsConnected || !session.Client.IsAuthenticated)
-                {
-                    DisposeClientQuietly(session);
-                    session.Client = await ConnectAndAuthenticateAsync(session.Email, session.Password, session.Server, ct).ConfigureAwait(false);
-                }
+        using var lease = await session.TryAcquireImapLeaseAsync(ct).ConfigureAwait(false)
+            ?? throw new AuthenticationException("Session expired.");
 
-                try
+        session.Touch();
+        for (int attempt = 0; attempt < 2; attempt++)
+        {
+            if (session.Client is null || !session.Client.IsConnected || !session.Client.IsAuthenticated)
+            {
+                if (session.IsDisposed || string.IsNullOrEmpty(lease.PasswordSnapshot))
                 {
-                    return await action(session.Client, ct).ConfigureAwait(false);
+                    throw new AuthenticationException("Session expired.");
                 }
-                catch (Exception ex) when (attempt == 0 && IsTransientConnectionError(ex))
-                {
-                    DisposeClientQuietly(session);
-                }
+                DisposeClientQuietly(session);
+                session.Client = await ConnectAndAuthenticateAsync(session.Email, lease.PasswordSnapshot, session.Server, ct).ConfigureAwait(false);
             }
 
-            throw new InvalidOperationException("IMAP connection failed after reconnect.");
+            try
+            {
+                return await action(session.Client, ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (attempt == 0 && !session.IsDisposed && IsTransientConnectionError(ex))
+            {
+                DisposeClientQuietly(session);
+            }
         }
-        finally
-        {
-            session.Gate.Release();
-        }
+
+        throw new InvalidOperationException("IMAP connection failed after reconnect.");
     }
 
     public Task<(long? UsedBytes, long? LimitBytes)> GetQuotaAsync(UserMailSession session, CancellationToken ct)
@@ -496,7 +550,8 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
         CancellationToken ct)
     {
         bool ascending = cleanSort == "asc";
-        if (session.IsDisposed || string.IsNullOrEmpty(session.Password))
+        string password = session.Password;
+        if (session.IsDisposed || string.IsNullOrEmpty(password))
         {
             throw new AuthenticationException("Session expired.");
         }
@@ -504,7 +559,7 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
         session.Touch();
         using var searchClient = await ConnectAndAuthenticateAsync(
             session.Email,
-            session.Password,
+            password,
             session.Server,
             ct,
             timeoutMs: 120_000).ConfigureAwait(false);
@@ -1088,45 +1143,55 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
             await EnsureFolderOpenAsync(client, folder, FolderAccess.ReadOnly, token).ConfigureAwait(false);
 
             using var msg = await folder.GetMessageAsync(new UniqueId(uidValue), token).ConfigureAwait(false);
-            var list = GetDownloadableAttachments(msg);
-            if (list.Count == 0) return null;
+            byte[]? zipBytes = await BuildAttachmentsZipAsync(msg, token).ConfigureAwait(false);
+            return zipBytes is null ? null : (zipBytes, $"attachments-{uidValue}.zip");
+        }, ct);
+    }
 
-            using var zipMs = new MemoryStream();
-            using (var zip = new ZipArchive(zipMs, ZipArchiveMode.Create, leaveOpen: true))
+    internal static async Task<byte[]?> BuildAttachmentsZipAsync(
+        MimeMessage msg,
+        CancellationToken ct,
+        long maxBytes = MaxDownloadBytes)
+    {
+        var list = GetDownloadableAttachments(msg);
+        if (list.Count == 0) return null;
+
+        using var zipMs = new BoundedMemoryStream(maxBytes);
+        try
+        {
+            using var zip = new ZipArchive(zipMs, ZipArchiveMode.Create, leaveOpen: true);
+            var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            for (int i = 0; i < list.Count; i++)
             {
-                var usedNames = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                for (int i = 0; i < list.Count; i++)
+                var entity = list[i];
+                string baseName = SafeAttachmentFileName(entity, i);
+                string entryName = baseName;
+                int suffix = 1;
+                while (!usedNames.Add(entryName))
                 {
-                    var entity = list[i];
-                    string baseName = SafeAttachmentFileName(entity, i);
-                    string entryName = baseName;
-                    int suffix = 1;
-                    while (!usedNames.Add(entryName))
-                    {
-                        string stem = Path.GetFileNameWithoutExtension(baseName);
-                        string ext = Path.GetExtension(baseName);
-                        entryName = $"{stem}_{suffix++}{ext}";
-                    }
-
-                    var entry = zip.CreateEntry(entryName, CompressionLevel.Fastest);
-                    await using var es = entry.Open();
-                    if (entity is MimePart part && part.Content is not null)
-                    {
-                        await part.Content.DecodeToAsync(es, token).ConfigureAwait(false);
-                    }
-                    else if (entity is MessagePart rfc822 && rfc822.Message is not null)
-                    {
-                        await rfc822.Message.WriteToAsync(es, token).ConfigureAwait(false);
-                    }
+                    string stem = Path.GetFileNameWithoutExtension(baseName);
+                    string ext = Path.GetExtension(baseName);
+                    entryName = $"{stem}_{suffix++}{ext}";
                 }
-                if (zipMs.Length > MaxDownloadBytes)
+
+                var entry = zip.CreateEntry(entryName, CompressionLevel.Fastest);
+                await using var es = entry.Open();
+                if (entity is MimePart part && part.Content is not null)
                 {
-                    throw new InvalidOperationException("ZIP archive exceeds maximum download size limit (50 MB).");
+                    await part.Content.DecodeToAsync(es, ct).ConfigureAwait(false);
+                }
+                else if (entity is MessagePart rfc822 && rfc822.Message is not null)
+                {
+                    await rfc822.Message.WriteToAsync(es, ct).ConfigureAwait(false);
                 }
             }
+        }
+        catch (InvalidOperationException)
+        {
+            throw new InvalidOperationException("ZIP archive exceeds maximum download size limit (50 MB).");
+        }
 
-            return (zipMs.ToArray(), $"attachments-{uidValue}.zip");
-        }, ct);
+        return zipMs.ToArray();
     }
 
     public Task<(byte[] EmlBytes, string FileName)?> DownloadRawEmlAsync(
@@ -1141,14 +1206,26 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
             await EnsureFolderOpenAsync(client, folder, FolderAccess.ReadOnly, token).ConfigureAwait(false);
 
             using var msg = await folder.GetMessageAsync(new UniqueId(uidValue), token).ConfigureAwait(false);
-            using var ms = new MemoryStream();
-            await msg.WriteToAsync(ms, token).ConfigureAwait(false);
-            if (ms.Length > MaxDownloadBytes)
-            {
-                throw new InvalidOperationException("Message exceeds maximum .eml download size limit (50 MB).");
-            }
-            return (ms.ToArray(), $"message-{uidValue}.eml");
+            byte[] emlBytes = await SerializeRawEmlAsync(msg, token).ConfigureAwait(false);
+            return (emlBytes, $"message-{uidValue}.eml");
         }, ct);
+    }
+
+    internal static async Task<byte[]> SerializeRawEmlAsync(
+        MimeMessage msg,
+        CancellationToken ct,
+        long maxBytes = MaxDownloadBytes)
+    {
+        using var bounded = new BoundedMemoryStream(maxBytes);
+        try
+        {
+            await msg.WriteToAsync(bounded, ct).ConfigureAwait(false);
+        }
+        catch (InvalidOperationException)
+        {
+            throw new InvalidOperationException("Message exceeds maximum .eml download size limit (50 MB).");
+        }
+        return bounded.ToArray();
     }
 
     public Task SetFlagsAsync(UserMailSession session, BulkFlagsDto req, CancellationToken ct)
@@ -1565,7 +1642,13 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
             return new SendResultDto(true, SavedAsDraft: true, SavedUid: savedUid, SavedFolder: savedFolder);
         }
 
-        // Send via SMTP (TLS 1.2 / 1.3 only)
+        // Send via SMTP (TLS 1.2 / 1.3 only; pinned validated IP for custom hosts)
+        string smtpPassword = session.Password;
+        if (session.IsDisposed || string.IsNullOrEmpty(smtpPassword))
+        {
+            throw new AuthenticationException("Session expired.");
+        }
+
         using (var smtp = new SmtpClient
         {
             Timeout = 30_000,
@@ -1574,10 +1657,29 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
                 ValidateServerCertificate(session.Server, cert, chain, errors)
         })
         {
-            await smtp.ConnectAsync(session.Server.SmtpHost, session.Server.SmtpPort, session.Server.SmtpSecurity, ct).ConfigureAwait(false);
+            Socket? pinnedSmtpSocket = null;
+            try
+            {
+                if (session.Server.PinnedSmtpAddresses is { Count: > 0 } pinnedSmtpAddrs)
+                {
+                    pinnedSmtpSocket = await ConnectPinnedSocketAsync(pinnedSmtpAddrs, session.Server.SmtpPort, 30_000, ct).ConfigureAwait(false);
+                    await smtp.ConnectAsync(pinnedSmtpSocket, session.Server.SmtpHost, session.Server.SmtpPort, session.Server.SmtpSecurity, ct).ConfigureAwait(false);
+                    pinnedSmtpSocket = null;
+                }
+                else
+                {
+                    await smtp.ConnectAsync(session.Server.SmtpHost, session.Server.SmtpPort, session.Server.SmtpSecurity, ct).ConfigureAwait(false);
+                }
+            }
+            catch
+            {
+                try { pinnedSmtpSocket?.Dispose(); } catch { }
+                throw;
+            }
+
             if (smtp.Capabilities.Contains(SmtpCapability.Authentication))
             {
-                await smtp.AuthenticateAsync(session.Email, session.Password, ct).ConfigureAwait(false);
+                await smtp.AuthenticateAsync(session.Email, smtpPassword, ct).ConfigureAwait(false);
             }
             await smtp.SendAsync(message, ct).ConfigureAwait(false);
             await smtp.DisconnectAsync(true, ct).ConfigureAwait(false);
@@ -2399,7 +2501,7 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
         return string.IsNullOrWhiteSpace(clean) ? $"attachment-{index + 1}" : clean;
     }
 
-    private static string SafeDownloadContentType(string mimeType, string fileName)
+    internal static string SafeDownloadContentType(string mimeType, string fileName)
     {
         string m = (mimeType ?? string.Empty).Trim().ToLowerInvariant();
         string ext = Path.GetExtension(fileName).ToLowerInvariant();
@@ -2457,8 +2559,26 @@ public sealed partial class ImapMailService(EmailHtmlSanitizer sanitizer, ILogge
     /// MemoryStream that aborts immediately if writes exceed maxBytes, preventing large MIME parts
     /// from allocating unbounded RAM before size validation.
     /// </summary>
-    private sealed class BoundedMemoryStream(long maxBytes) : MemoryStream
+    internal sealed class BoundedMemoryStream(long maxBytes) : MemoryStream
     {
+        public override void SetLength(long value)
+        {
+            if (value > maxBytes)
+            {
+                throw new InvalidOperationException($"Stream exceeded {maxBytes} byte limit.");
+            }
+            base.SetLength(value);
+        }
+
+        public override void WriteByte(byte value)
+        {
+            if (Position + 1 > maxBytes)
+            {
+                throw new InvalidOperationException($"Stream exceeded {maxBytes} byte limit.");
+            }
+            base.WriteByte(value);
+        }
+
         public override void Write(byte[] buffer, int offset, int count)
         {
             if (Position + count > maxBytes)

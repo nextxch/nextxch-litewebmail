@@ -1,3 +1,4 @@
+using System.Net;
 using MailKit.Security;
 
 namespace Nextxch.LiteWebmail.Options;
@@ -75,4 +76,6 @@ public sealed record MailServerTarget(
     int SmtpPort,
     SecureSocketOptions SmtpSecurity,
     string? TlsServerName,
-    bool AllowUntrustedTlsCert);
+    bool AllowUntrustedTlsCert,
+    IReadOnlyList<IPAddress>? PinnedImapAddresses = null,
+    IReadOnlyList<IPAddress>? PinnedSmtpAddresses = null);

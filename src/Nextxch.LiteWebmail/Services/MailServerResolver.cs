@@ -16,6 +16,52 @@ public sealed partial class MailServerResolver
     private static readonly int[] AllowedImapPorts = [143, 993];
     private static readonly int[] AllowedSmtpPorts = [25, 465, 587];
 
+    private static readonly IPNetwork[] BlockedIpv4Networks =
+    [
+        new(IPAddress.Parse("0.0.0.0"), 8),        // "This" network (RFC 1122)
+        new(IPAddress.Parse("10.0.0.0"), 8),       // Private RFC 1918
+        new(IPAddress.Parse("100.64.0.0"), 10),    // Shared Address Space / CGNAT (RFC 6598)
+        new(IPAddress.Parse("127.0.0.0"), 8),      // Loopback
+        new(IPAddress.Parse("169.254.0.0"), 16),   // Link-local / Cloud metadata
+        new(IPAddress.Parse("172.16.0.0"), 12),    // Private RFC 1918
+        new(IPAddress.Parse("192.0.0.0"), 24),     // IETF Protocol Assignments (RFC 6890)
+        new(IPAddress.Parse("192.0.2.0"), 24),     // TEST-NET-1 (RFC 5737)
+        new(IPAddress.Parse("192.168.0.0"), 16),   // Private RFC 1918
+        new(IPAddress.Parse("198.18.0.0"), 15),    // Benchmarking (RFC 2544)
+        new(IPAddress.Parse("198.51.100.0"), 24),  // TEST-NET-2 (RFC 5737)
+        new(IPAddress.Parse("203.0.113.0"), 24),   // TEST-NET-3 (RFC 5737)
+        new(IPAddress.Parse("224.0.0.0"), 4),      // Multicast
+        new(IPAddress.Parse("240.0.0.0"), 4)       // Reserved & Broadcast
+    ];
+
+    private static readonly IPNetwork[] BlockedIpv6Networks =
+    [
+        new(IPAddress.Parse("::"), 96),              // Deprecated IPv4-compatible IPv6 (includes :: and ::1)
+        new(IPAddress.Parse("::ffff:0:0:0"), 96),    // SIIT IPv4-translated (RFC 2765)
+        new(IPAddress.Parse("64:ff9b::"), 96),       // NAT64 Well-Known Prefix (RFC 6052)
+        new(IPAddress.Parse("64:ff9b:1::"), 48),     // NAT64 Local-Use Prefix (RFC 8215)
+        new(IPAddress.Parse("100::"), 64),           // Discard-Only Address Block (RFC 6666)
+        new(IPAddress.Parse("2001::"), 32),          // Teredo Tunneling (RFC 4380)
+        new(IPAddress.Parse("2001:db8::"), 32),      // Documentation (RFC 3849)
+        new(IPAddress.Parse("2002::"), 16),          // 6to4 Tunneling (RFC 3056)
+        new(IPAddress.Parse("fc00::"), 7),           // Unique Local Addresses (RFC 4193)
+        new(IPAddress.Parse("fe80::"), 10),          // Link-local
+        new(IPAddress.Parse("fec0::"), 10),          // Deprecated Site-local
+        new(IPAddress.Parse("ff00::"), 8)            // Multicast
+    ];
+
+    private readonly Func<string, CancellationToken, Task<IPAddress[]>> _dnsResolver;
+
+    public MailServerResolver()
+        : this(Dns.GetHostAddressesAsync)
+    {
+    }
+
+    internal MailServerResolver(Func<string, CancellationToken, Task<IPAddress[]>> dnsResolver)
+    {
+        _dnsResolver = dnsResolver;
+    }
+
     [GeneratedRegex(@"^(?!-)[a-z0-9-]{1,63}(?<!-)(\.(?!-)[a-z0-9-]{1,63}(?<!-))+$")]
     private static partial Regex HostnameRegex();
 
@@ -47,7 +93,7 @@ public sealed partial class MailServerResolver
             return (null, $"Domain '{domain}' is not enabled on this webmail server.");
         }
 
-        // Custom user-supplied server (disabled by default; SSRF-protected when enabled)
+        // Custom user-supplied server (disabled by default; SSRF-protected with IP pinning when enabled)
         if (!string.IsNullOrWhiteSpace(customImapHost))
         {
             if (!opts.EnableCustomServerInput)
@@ -65,8 +111,16 @@ public sealed partial class MailServerResolver
                 return (null, "Only standard IMAP (143/993) and SMTP (25/465/587) ports are allowed.");
             }
 
-            if (!await IsPublicHostAllowedAsync(imapHost, ct).ConfigureAwait(false) ||
-                !await IsPublicHostAllowedAsync(smtpHost, ct).ConfigureAwait(false))
+            var imapAddresses = await ResolvePublicHostAddressesAsync(imapHost, ct).ConfigureAwait(false);
+            if (imapAddresses is null)
+            {
+                return (null, "Private, loopback, or invalid mail server hosts are blocked.");
+            }
+
+            var smtpAddresses = string.Equals(smtpHost, imapHost, StringComparison.Ordinal)
+                ? imapAddresses
+                : await ResolvePublicHostAddressesAsync(smtpHost, ct).ConfigureAwait(false);
+            if (smtpAddresses is null)
             {
                 return (null, "Private, loopback, or invalid mail server hosts are blocked.");
             }
@@ -79,7 +133,9 @@ public sealed partial class MailServerResolver
                 SmtpPort: smtpPort,
                 SmtpSecurity: smtpPort == 465 ? SecureSocketOptions.SslOnConnect : SecureSocketOptions.StartTls,
                 TlsServerName: null,
-                AllowUntrustedTlsCert: false), null);
+                AllowUntrustedTlsCert: false,
+                PinnedImapAddresses: imapAddresses,
+                PinnedSmtpAddresses: smtpAddresses), null);
         }
 
         // Admin-configured default or per-domain override
@@ -117,13 +173,10 @@ public sealed partial class MailServerResolver
 
         if (ip.AddressFamily == AddressFamily.InterNetwork)
         {
-            byte[] b = ip.GetAddressBytes();
-            if (b[0] == 0 || b[0] == 10 || b[0] == 127) return false;
-            if (b[0] == 100 && (b[1] & 0xC0) == 64) return false; // CGNAT 100.64.0.0/10
-            if (b[0] == 169 && b[1] == 254) return false;         // Link-local / Cloud metadata
-            if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return false;
-            if (b[0] == 192 && b[1] == 168) return false;
-            if (b[0] >= 224) return false;
+            foreach (var net in BlockedIpv4Networks)
+            {
+                if (net.Contains(ip)) return false;
+            }
             return true;
         }
 
@@ -131,28 +184,35 @@ public sealed partial class MailServerResolver
         {
             if (ip.Equals(IPAddress.IPv6Any) || ip.IsIPv6LinkLocal || ip.IsIPv6Multicast || ip.IsIPv6SiteLocal)
                 return false;
-            byte[] b = ip.GetAddressBytes();
-            if ((b[0] & 0xFE) == 0xFC) return false; // ULA fc00::/7
+
+            foreach (var net in BlockedIpv6Networks)
+            {
+                if (net.Contains(ip)) return false;
+            }
             return true;
         }
 
         return false;
     }
 
-    private static async Task<bool> IsPublicHostAllowedAsync(string host, CancellationToken ct)
+    private async Task<IPAddress[]?> ResolvePublicHostAddressesAsync(string host, CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(host) || host.Length > 253) return false;
-        if (IPAddress.TryParse(host, out _)) return false; // Disallow raw IP literals from untrusted input
-        if (!HostnameRegex().IsMatch(host)) return false;
+        if (string.IsNullOrWhiteSpace(host) || host.Length > 253) return null;
+        if (IPAddress.TryParse(host, out _)) return null; // Disallow raw IP literals from untrusted input
+        if (!HostnameRegex().IsMatch(host)) return null;
 
         try
         {
-            var addrs = await Dns.GetHostAddressesAsync(host, ct).ConfigureAwait(false);
-            return addrs.Length > 0 && addrs.All(IsPublicRoutableIp);
+            var addrs = await _dnsResolver(host, ct).ConfigureAwait(false);
+            if (addrs.Length == 0 || !addrs.All(IsPublicRoutableIp))
+            {
+                return null;
+            }
+            return addrs;
         }
         catch
         {
-            return false;
+            return null;
         }
     }
 }

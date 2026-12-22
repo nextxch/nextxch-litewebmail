@@ -34,7 +34,8 @@ public sealed class UserMailSession : IDisposable
 {
     public string Token { get; }
     public string Email { get; }
-    public string Password { get; private set; }
+    private string _password;
+    public string Password => Volatile.Read(ref _password);
     public MailServerTarget Server { get; }
     public string AccountGroupKey { get; }
     public DateTimeOffset CreatedUtc { get; }
@@ -100,14 +101,27 @@ public sealed class UserMailSession : IDisposable
         _folderOrderCache.TryRemove($"{folder}|asc", out _);
     }
 
+    private readonly Lock _lifecycleLock = new();
+    private int _activeUsers;
     private int _disposed;
+    private bool _resourcesDisposed;
     public bool IsDisposed => Volatile.Read(ref _disposed) != 0;
+    internal bool IsResourcesDisposed
+    {
+        get
+        {
+            lock (_lifecycleLock)
+            {
+                return _resourcesDisposed;
+            }
+        }
+    }
 
     public UserMailSession(string token, string email, string password, MailServerTarget server)
     {
         Token = token;
         Email = email;
-        Password = password;
+        _password = password;
         Server = server;
         AccountGroupKey = $"acct:{email.Trim().ToLowerInvariant()}@{server.ImapHost.Trim().ToLowerInvariant()}:{server.ImapPort}";
         CreatedUtc = DateTimeOffset.UtcNow;
@@ -116,32 +130,136 @@ public sealed class UserMailSession : IDisposable
 
     public void Touch() => LastAccessUtc = DateTimeOffset.UtcNow;
 
-    public void Dispose()
+    public sealed class ImapOperationLease : IDisposable
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0) return;
+        private readonly UserMailSession _session;
+        private int _released;
 
-        Password = string.Empty;
+        internal ImapOperationLease(UserMailSession session, string passwordSnapshot)
+        {
+            _session = session;
+            PasswordSnapshot = passwordSnapshot;
+        }
+
+        public string PasswordSnapshot { get; }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref _released, 1) == 0)
+            {
+                _session.ReleaseImapLease(gateAcquired: true);
+            }
+        }
+    }
+
+    /// <summary>
+    /// Acquires exclusive access to the session's IMAP client while deferring any concurrent
+    /// Dispose() cleanup until the in-flight operation finishes, eliminating Gate/ImapClient UAF races.
+    /// Returns null if the session has already been disposed or was disposed while waiting for the gate.
+    /// </summary>
+    public async Task<ImapOperationLease?> TryAcquireImapLeaseAsync(CancellationToken ct)
+    {
+        string passwordSnapshot;
+        lock (_lifecycleLock)
+        {
+            if (_disposed != 0)
+            {
+                return null;
+            }
+            _activeUsers++;
+            passwordSnapshot = _password;
+        }
+
         try
         {
-            if (Client is not null)
+            await Gate.WaitAsync(ct).ConfigureAwait(false);
+        }
+        catch
+        {
+            ReleaseImapLease(gateAcquired: false);
+            throw;
+        }
+
+        if (IsDisposed)
+        {
+            ReleaseImapLease(gateAcquired: true);
+            return null;
+        }
+
+        return new ImapOperationLease(this, passwordSnapshot);
+    }
+
+    private void ReleaseImapLease(bool gateAcquired)
+    {
+        // Release Gate BEFORE decrementing _activeUsers so Gate cannot be disposed while Release() executes.
+        if (gateAcquired)
+        {
+            Gate.Release();
+        }
+
+        bool cleanupNow = false;
+        lock (_lifecycleLock)
+        {
+            _activeUsers--;
+            if (_activeUsers == 0 && _disposed != 0 && !_resourcesDisposed)
             {
-                if (Client.IsConnected)
+                _resourcesDisposed = true;
+                cleanupNow = true;
+            }
+        }
+
+        if (cleanupNow)
+        {
+            CleanupResources();
+        }
+    }
+
+    public void Dispose()
+    {
+        bool cleanupNow = false;
+        lock (_lifecycleLock)
+        {
+            if (_disposed != 0) return;
+            Volatile.Write(ref _disposed, 1);
+            Volatile.Write(ref _password, string.Empty);
+
+            if (_activeUsers == 0 && !_resourcesDisposed)
+            {
+                _resourcesDisposed = true;
+                cleanupNow = true;
+            }
+        }
+
+        if (cleanupNow)
+        {
+            CleanupResources();
+        }
+    }
+
+    private void CleanupResources()
+    {
+        try
+        {
+            var client = Client;
+            Client = null;
+            if (client is not null)
+            {
+                if (client.IsConnected)
                 {
-                    try { Client.Disconnect(true); } catch { }
+                    try { client.Disconnect(true); } catch { }
                 }
-                Client.Dispose();
-                Client = null;
+                client.Dispose();
             }
         }
         catch { }
 
-        Gate.Dispose();
+        try { Gate.Dispose(); } catch { }
     }
 }
 
 /// <summary>
 /// Strictly in-memory per-tab session store + sliding idle expiration + login brute-force protection.
-/// Each browser tab holds its own opaque Bearer token in sessionStorage, enabling simultaneous
+/// Each browser tab holds its own opaque Bearer token(s) in sessionStorage, enabling simultaneous
 /// logins to multiple different mail accounts across tabs without cookie collisions.
 /// </summary>
 public sealed class MailSessionStore : IDisposable
@@ -254,6 +372,7 @@ public sealed class MailSessionStore : IDisposable
     {
         if (string.IsNullOrWhiteSpace(token)) return null;
         if (!_sessions.TryGetValue(token, out var session)) return null;
+        if (session.IsDisposed) return null;
 
         int idleMinutes = Math.Clamp(_options.CurrentValue.SessionIdleMinutes, 5, 1440);
         if (DateTimeOffset.UtcNow - session.LastAccessUtc > TimeSpan.FromMinutes(idleMinutes))

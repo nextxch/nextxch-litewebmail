@@ -14,7 +14,7 @@ A clean, modern, memory-safe alternative to Roundcube, SnappyMail, and legacy AS
 ## Why nextxch-litewebmail?
 
 - **Zero PHP, zero legacy ASP.NET WebForms:** Runs on modern .NET 11 Minimal API (immune to classic .NET Framework / IIS `System.Web` vulnerabilities such as CVE-2026-142748).
-- **Zero database required:** Authenticates directly against your IMAP/SMTP server. IMAP/SMTP credentials live strictly in server RAM with sliding idle timeout and never touch disk or browser storage (each browser tab stores only an opaque Bearer session token in `sessionStorage`).
+- **Zero database required:** Authenticates directly against your IMAP/SMTP server. IMAP/SMTP credentials live strictly in server RAM with sliding idle timeout and never touch disk or browser storage (each browser tab stores only opaque Bearer session tokens in `sessionStorage`, never in `localStorage` or cookies).
 - **Defense-in-depth email security:**
   - Server-side HTML sanitization (`HtmlSanitizer`) + sandboxed `<iframe sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox">` without `allow-scripts` and with a strict inner CSP (`default-src 'none'; script-src 'none'`), plus a double-sanitized closed Shadow DOM fallback.
   - Remote images blocked by default with 1-click reveal per message and optional trusted-sender allowlist.

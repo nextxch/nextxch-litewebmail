@@ -544,8 +544,11 @@
   }
 
   function loadAccounts() {
+    // Purge any legacy token entries from localStorage so active Bearer tokens live strictly in sessionStorage
+    try { localStorage.removeItem(ACCOUNTS_STORAGE_KEY); } catch {}
+    try { localStorage.removeItem(LAST_ACCOUNT_KEY); } catch {}
     try {
-      const raw = JSON.parse(localStorage.getItem(ACCOUNTS_STORAGE_KEY) || '[]');
+      const raw = JSON.parse(sessionStorage.getItem(ACCOUNTS_STORAGE_KEY) || '[]');
       if (!Array.isArray(raw)) return [];
       const seen = new Set();
       const cleaned = [];
@@ -571,19 +574,23 @@
 
   function saveAccounts() {
     try {
-      localStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(state.accounts));
+      if (state.accounts.length > 0) {
+        sessionStorage.setItem(ACCOUNTS_STORAGE_KEY, JSON.stringify(state.accounts));
+      } else {
+        sessionStorage.removeItem(ACCOUNTS_STORAGE_KEY);
+      }
     } catch {}
   }
 
   function setLastAccountEmail(email) {
     try {
-      if (email) localStorage.setItem(LAST_ACCOUNT_KEY, String(email).trim().toLowerCase());
-      else localStorage.removeItem(LAST_ACCOUNT_KEY);
+      if (email) sessionStorage.setItem(LAST_ACCOUNT_KEY, String(email).trim().toLowerCase());
+      else sessionStorage.removeItem(LAST_ACCOUNT_KEY);
     } catch {}
   }
 
   function getLastAccountEmail() {
-    try { return (localStorage.getItem(LAST_ACCOUNT_KEY) || '').trim().toLowerCase(); } catch { return ''; }
+    try { return (sessionStorage.getItem(LAST_ACCOUNT_KEY) || '').trim().toLowerCase(); } catch { return ''; }
   }
 
   function upsertAccount(email, token, extras = {}) {
@@ -3729,13 +3736,6 @@
       updatePwaInstallUi();
     });
 
-    window.addEventListener('storage', (ev) => {
-      if (ev.key === ACCOUNTS_STORAGE_KEY) {
-        state.accounts = loadAccounts();
-        renderAccountSwitcher();
-      }
-    });
-
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden && state.session) {
         pingBackgroundAccounts();
@@ -4614,8 +4614,8 @@
       return;
     }
 
-    // Build ordered candidate list: this tab's own sessionStorage token first (desktop multi-tab),
-    // then last active account & remaining saved accounts (for standalone iOS/Android PWA without tabs).
+    // Build ordered candidate list: this tab's own sessionStorage token first,
+    // then last active account & remaining accounts stored in this tab's sessionStorage.
     const candidates = [];
     const seenTok = new Set();
     const pushCandidate = (tok, lastFolder = 'INBOX') => {

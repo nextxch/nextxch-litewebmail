@@ -240,6 +240,16 @@ public sealed partial class HttpSecurityAndEndpointsTests : IClassFixture<WebApp
         Assert.False(DingbatOrEmojiRx().IsMatch(swJs), "wwwroot/sw.js must not contain BMP dingbats or emojis.");
         Assert.DoesNotContain("\u2014", swJs, StringComparison.Ordinal);
 
+        // Verify active session Bearer tokens are never stored in localStorage (strictly sessionStorage)
+        Assert.DoesNotContain("localStorage.setItem(ACCOUNTS_STORAGE_KEY", appJs, StringComparison.Ordinal);
+        Assert.DoesNotContain("localStorage.getItem(ACCOUNTS_STORAGE_KEY", appJs, StringComparison.Ordinal);
+        Assert.DoesNotContain("localStorage.setItem(TAB_TOKEN_KEY", appJs, StringComparison.Ordinal);
+        Assert.DoesNotContain("localStorage.getItem(TAB_TOKEN_KEY", appJs, StringComparison.Ordinal);
+        Assert.Contains("sessionStorage.setItem(ACCOUNTS_STORAGE_KEY", appJs, StringComparison.Ordinal);
+        Assert.Contains("sessionStorage.getItem(ACCOUNTS_STORAGE_KEY", appJs, StringComparison.Ordinal);
+        Assert.Contains("sessionStorage.setItem(TAB_TOKEN_KEY", appJs, StringComparison.Ordinal);
+        Assert.Contains("sessionStorage.getItem(TAB_TOKEN_KEY", appJs, StringComparison.Ordinal);
+
         // Verify app.js and sw.js syntax via node --check
         AssertNodeCheckPasses(appJsPath);
         AssertNodeCheckPasses(swJsPath);

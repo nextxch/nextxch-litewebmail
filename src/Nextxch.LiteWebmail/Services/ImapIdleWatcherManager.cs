@@ -112,7 +112,10 @@ public sealed class ImapIdleWatcherManager : IDisposable
             ImapClient? idleClient = null;
             try
             {
-                idleClient = await _mail.ConnectAndAuthenticateAsync(session.Email, session.Password, session.Server, ct).ConfigureAwait(false);
+                string password = session.Password;
+                if (session.IsDisposed || string.IsNullOrEmpty(password)) break;
+
+                idleClient = await _mail.ConnectAndAuthenticateAsync(session.Email, password, session.Server, ct).ConfigureAwait(false);
                 var inbox = idleClient.Inbox;
                 await inbox.OpenAsync(FolderAccess.ReadOnly, ct).ConfigureAwait(false);
 

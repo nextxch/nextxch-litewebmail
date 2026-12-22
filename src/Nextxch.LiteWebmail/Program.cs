@@ -340,6 +340,7 @@ app.MapPost("/api/auth/login", async (
     }
     catch (Exception ex)
     {
+        sessions.RecordLoginFailure(clientIp, email);
         app.Logger.LogWarning(ex, "IMAP login connection failed for {Email}.", email);
         return Results.Json(new { error = "CONNECT_FAILED", message = "Unable to connect to the mail server. Please check server settings or try again." }, statusCode: 502);
     }
